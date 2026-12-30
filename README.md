@@ -27,7 +27,7 @@ The repository is structured as a single C monorepo producing four distinct targ
 
 Targeting **Debian 13 (Trixie)** or newer Linux distributions with kernel `epoll` and `AF_PACKET` support:
 
-* C11 compiler (`gcc` or `clang`)
+* C23 compiler (`gcc` or `clang`)
 * `cmake` (>= 3.25) and `pkg-config`
 * `libssl-dev` (>= 3.5.0 for native ML-KEM / ML-DSA support)
 * `libcap-ng-dev` (for dropping `CAP_NET_RAW` privileges)

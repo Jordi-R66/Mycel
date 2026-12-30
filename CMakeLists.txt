@@ -151,4 +151,19 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME frame_codec COMMAND test_frame)
+
+	add_executable(test_ipc
+		$<TARGET_OBJECTS:mycel_common>
+		tests/test_ipc.c
+	)
+	target_include_directories(test_ipc
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_ipc
+		PRIVATE
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME ipc_protocol COMMAND test_ipc)
 endif()

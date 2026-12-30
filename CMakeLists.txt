@@ -1,0 +1,136 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(mycel
+	VERSION 0.1.0
+	DESCRIPTION "Transport-agnostic post-quantum P2P mesh networking stack"
+	LANGUAGES C
+)
+
+include(GNUInstallDirs)
+include(CTest)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+find_package(OpenSSL 3.5 REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(CAPNG REQUIRED IMPORTED_TARGET libcap-ng)
+
+add_compile_options(
+	-Wall
+	-Wextra
+	-Wpedantic
+	-Wshadow
+	-Wformat=2
+	-Wconversion
+	-Werror=implicit-function-declaration
+)
+
+add_library(mycel_common OBJECT
+	src/common/wire.c
+	src/common/ipc.c
+)
+target_include_directories(mycel_common
+	PUBLIC
+		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+		$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+	PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+add_library(mycel SHARED
+	$<TARGET_OBJECTS:mycel_common>
+	src/core/node.c
+	src/core/dht.c
+	src/core/crypto.c
+	src/core/transport.c
+)
+set_target_properties(mycel PROPERTIES
+	VERSION ${PROJECT_VERSION}
+	SOVERSION 0
+)
+target_include_directories(mycel
+	PUBLIC
+		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+		$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+	PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(mycel
+	PRIVATE
+		OpenSSL::Crypto
+)
+
+add_executable(myceld
+	src/daemon/main.c
+	src/daemon/loop.c
+	src/daemon/privs.c
+)
+target_include_directories(myceld
+	PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(myceld
+	PRIVATE
+		mycel
+		PkgConfig::CAPNG
+)
+
+add_library(mycel-client SHARED
+	$<TARGET_OBJECTS:mycel_common>
+	src/client/client.c
+)
+set_target_properties(mycel-client PROPERTIES
+	VERSION ${PROJECT_VERSION}
+	SOVERSION 0
+)
+target_include_directories(mycel-client
+	PUBLIC
+		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+		$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+	PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+add_executable(mycel-ctl
+	src/ctl/main.c
+)
+target_link_libraries(mycel-ctl
+	PRIVATE
+		mycel-client
+)
+
+install(TARGETS mycel mycel-client
+	LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+)
+install(TARGETS myceld
+	RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR}
+)
+install(TARGETS mycel-ctl
+	RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(DIRECTORY include/mycel
+	DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+if(BUILD_TESTING)
+	pkg_check_modules(CMOCKA REQUIRED IMPORTED_TARGET cmocka)
+
+	add_executable(test_wire
+		$<TARGET_OBJECTS:mycel_common>
+		tests/test_wire.c
+	)
+	target_include_directories(test_wire
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_wire
+		PRIVATE
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME wire_protocol COMMAND test_wire)
+endif()

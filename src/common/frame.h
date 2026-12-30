@@ -63,7 +63,7 @@ typedef enum mycel_frame_type : uint8_t {
 #pragma region Frame flags definitions
 
 typedef enum mycel_frame_flag : uint8_t {
-	MYCEL_FLAG_NON = 0X00,
+	MYCEL_FLAG_NONE = 0X00,
 	MYCEL_FLAG_ENCRYPTED = 0X01,
 	MYCEL_FLAG_DIRECT = 0X02, // FOR A DIRECT CONNECTION BETWEEN TWO HOSTS
 	MYCEL_FLAG_ACK_REQ = 0X04, // SENDER REQUIRES AN ACK FOR THE CURRENT seq_num

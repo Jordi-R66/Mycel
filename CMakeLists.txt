@@ -136,4 +136,19 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME wire_protocol COMMAND test_wire)
+
+	add_executable(test_frame
+		$<TARGET_OBJECTS:mycel_common>
+		tests/test_frame.c
+	)
+	target_include_directories(test_frame
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_frame
+		PRIVATE
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME frame_codec COMMAND test_frame)
 endif()

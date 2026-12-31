@@ -88,6 +88,8 @@ typedef struct mycel_cookie_secret {
 #pragma region Functions declarations
 
 #pragma region Helpers
+/// Computes a 32-byte SHA3-256 digest of data (len bytes) into out_hash.
+MycelCryptoErr mycelCryptoHash(const uint8_t* data, size_t len, uint8_t* out_hash);
 
 /// Fills out_buf with len cryptographically secure random bytes.
 MycelCryptoErr mycelCryptoRandomBytes(uint8_t* out_buf, size_t len);

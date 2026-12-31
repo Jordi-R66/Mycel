@@ -200,4 +200,22 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME client_ipc COMMAND test_client)
+
+	add_executable(test_session
+		$<TARGET_OBJECTS:mycel_common>
+		src/core/crypto.c
+		src/core/session.c
+		tests/test_session.c
+	)
+	target_include_directories(test_session
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_session
+		PRIVATE
+			OpenSSL::Crypto
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME session_protocol COMMAND test_session)
 endif()

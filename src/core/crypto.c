@@ -82,6 +82,30 @@ static MycelCryptoErr mycelCryptoComputeCookieHmac(const uint8_t* secret_key, ui
 
 #pragma region Helpers
 
+MycelCryptoErr mycelCryptoHash(const uint8_t* data, size_t len, uint8_t* out_hash) {
+	MycelCryptoErr output = MYCEL_CRYPTO_ERR_NULL;
+	const bool has_valid_data = (len == 0U) || (data != nullptr);
+
+	if ((out_hash != nullptr) && has_valid_data) {
+		const uint8_t empty_byte = 0U;
+		const uint8_t* safe_data = (data != nullptr) ? data : &empty_byte;
+		size_t md_len = 0U;
+		const int ok = EVP_Q_digest(
+			nullptr,
+			"SHA3-256",
+			nullptr,
+			safe_data,
+			len,
+			out_hash,
+			&md_len
+		);
+
+		output = ((ok == 1) && (md_len == (size_t)MYCEL_CRYPTO_HASH_SIZE)) ? MYCEL_CRYPTO_OK : MYCEL_CRYPTO_ERR_INIT;
+	}
+
+	return output;
+}
+
 MycelCryptoErr mycelCryptoRandomBytes(uint8_t* out_buf, size_t len) {
 	MycelCryptoErr output = MYCEL_CRYPTO_ERR_NULL;
 

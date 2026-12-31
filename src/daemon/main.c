@@ -30,6 +30,7 @@ typedef enum mycel_main_const : uint32_t {
 typedef struct mycel_daemon_cli {
 	const char* ipc_socket;
 	const char* key_file;
+	const char* tap_name;
 	const char* drop_user;
 	const char* drop_group;
 	uint32_t tick_ms;
@@ -37,6 +38,7 @@ typedef struct mycel_daemon_cli {
 	size_t listen_count;
 	const char* bootstrap_peers[MYCEL_MAIN_MAX_BOOTSTRAP_PEERS];
 	size_t bootstrap_count;
+	bool disable_tap;
 	bool ephemeral;
 	bool outbound_only;
 	bool show_help;
@@ -68,6 +70,8 @@ static void daemonPrintUsage(const char* prog) {
 		"Usage: %s [options]\n"
 		"  -s <path>   IPC Unix socket path (default: auto-resolved XDG/system path)\n"
 		"  -k <path>   Identity key file path (default: auto-resolved persistent path)\n"
+		"  -n <name>   Force virtual TAP interface name (default: auto mycel%%d)\n"
+		"  -N          Disable virtual TAP interface\n"
 		"  -e          Ephemeral mode (RAM-only identity, do not load/save key file)\n"
 		"  -o          Outbound-only mode (bind ephemeral UDP port 0 if no -l given)\n"
 		"  -l <spec>   Listen interface: udp://[ifname@]<ip>:<port> or tcp://[ifname@]<ip>:<port>\n"
@@ -191,7 +195,7 @@ static bool daemonParseCli(int argc, char** argv, MycelDaemonCliPtr cli) {
 		ok = true;
 
 		int opt = -1;
-		while (ok && ((opt = getopt(argc, argv, "s:k:l:p:u:g:t:eoh")) != -1)) {
+		while (ok && ((opt = getopt(argc, argv, "s:k:l:p:u:g:t:n:Neoh")) != -1)) {
 			switch (opt) {
 				case 's':
 					cli->ipc_socket = optarg;
@@ -199,6 +203,14 @@ static bool daemonParseCli(int argc, char** argv, MycelDaemonCliPtr cli) {
 
 				case 'k':
 					cli->key_file = optarg;
+					break;
+
+				case 'n':
+					cli->tap_name = optarg;
+					break;
+
+				case 'N':
+					cli->disable_tap = true;
 					break;
 
 				case 'e':
@@ -426,6 +438,20 @@ int main(int argc, char** argv) {
 			}
 		}
 
+		if (ok && (!cli.disable_tap)) {
+			const bool explicit_tap = (cli.tap_name != nullptr);
+			const MycelDaemonErr tap_err = mycelDaemonLoopAttachTap(&loop, cli.tap_name, 0U);
+
+			if (tap_err != MYCEL_DAEMON_OK) {
+				if (explicit_tap) {
+					fprintf(stderr, "myceld: failed to open TAP interface %s (requires CAP_NET_ADMIN)\n", cli.tap_name);
+					ok = false;
+				} else {
+					fprintf(stderr, "myceld: warning: virtual TAP disabled (requires CAP_NET_ADMIN)\n");
+				}
+			}
+		}
+
 		if (ok) {
 			const MycelPrivsConfig privs_cfg = {
 				.user = cli.drop_user,
@@ -452,7 +478,13 @@ int main(int argc, char** argv) {
 
 			fprintf(stdout, "myceld: started peer_id=");
 			daemonPrintPeerIdHex(&identity.peer_id);
-			fprintf(stdout, " ipc=%s identity=%s\n", ipc_socket_buf, cli.ephemeral ? "ephemeral" : effective_key_path);
+			fprintf(
+				stdout,
+				" ipc=%s identity=%s tap=%s\n",
+				ipc_socket_buf,
+				cli.ephemeral ? "ephemeral" : effective_key_path,
+				loop.tap.is_open ? loop.tap.ifname : "disabled"
+			);
 			fflush(stdout);
 
 			if (mycelDaemonLoopRun(&loop) == MYCEL_DAEMON_OK) {

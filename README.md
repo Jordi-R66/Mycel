@@ -2,18 +2,18 @@
 
 **Mycel** is a low-level, transport-agnostic peer-to-peer mesh networking stack written in C23 for Linux. It decouples cryptographic node identity and routing from underlying network interfaces, allowing peers to exchange authenticated, post-quantum encrypted frames seamlessly across multiple transports.
 
-> **Status:** **v0.2.0-dev** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, UDP/TCP multi-interface transports, Kademlia DHT, multi-hop relaying, 32-bit application port multiplexing, unified XDG/system path ergonomics, `myceld` daemon, `libmycel-client` SDK, and `mycel-ctl` CLI are implemented and verified (9/9 CMocka test suites passing).
+> **Status:** **v0.2.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, UDP/TCP multi-interface transports, Kademlia DHT, multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark EtherType `0x88B5`), unified XDG/system path ergonomics, `myceld` daemon, `libmycel-client` SDK, and `mycel-ctl` CLI are implemented and verified (9/9 CMocka test suites passing).
 
 ## Architecture
 
 The repository is structured as a single C monorepo producing four distinct targets:
 
 * **`libmycel`**: The core protocol engine. Implements the binary wire format, frame codecs, post-quantum cryptographic handshakes and sessions (hop-by-hop + E2E), Kademlia DHT routing with passive link metrics, and multi-interface transport drivers.
-* **`myceld`**: A lightweight background daemon built on `libmycel`. It multiplexes network sockets, timers, signals, and a local Unix domain socket IPC server inside a single `epoll` reactor, handles application port binding/demultiplexing, and applies privilege dropping and process hardening after opening interfaces.
+* **`myceld`**: A lightweight background daemon built on `libmycel`. It multiplexes network sockets, a virtual Linux TAP device (`mycel0`, ...), timers, signals, and a local Unix domain socket IPC server inside a single `epoll` reactor, handles application port binding/demultiplexing, and drops privileges/capabilities (`libcap-ng`) after opening interfaces.
 * **`libmycel-client`**: A C shared library SDK allowing external applications (C, Java via JNI/FFM, Python, etc.) to talk to a local `myceld` instance over Unix IPC without managing raw sockets or routing state.
-* **`mycel-ctl`**: A command-line utility built on `libmycel-client` to inspect node status, list peers, send messages to specific application ports, and bind/listen for incoming traffic.
+* **`mycel-ctl`**: A command-line utility built on `libmycel-client` to discover local instances, inspect node status, list peers, send messages to specific application ports, and bind/listen for incoming traffic.
 
-## Implemented Features
+## Implemented Features (v0.2.0)
 
 * **Layered Post-Quantum Cryptography (OpenSSL 3.5+):**
   * **ML-KEM-768 (FIPS 203)** for ephemeral key establishment.
@@ -26,17 +26,20 @@ The repository is structured as a single C monorepo producing four distinct targ
   * 256-bucket Kademlia routing table with LRU eclipse-resistant replacement and anti-poisoning `FIND_NODE` / `FIND_NODE_RESP` handling.
   * Passive link telemetry (EWMA RTT via `PING`/`PONG`, probe failure tracking, `WOULD_BLOCK` congestion signaling) and integer link-cost estimation.
   * Loop-free multi-hop `DATA` relaying across heterogeneous transports (e.g., `UDP -> TCP`).
+* **Virtual Linux TAP Interface & Wireshark Visibility:**
+  * Automatically exposes each daemon as a virtual `IFF_TAP | IFF_NO_PI` interface (`mycel0`, `mycel1`, ...) when `CAP_NET_ADMIN` is available (gracefully disabled otherwise, or disabled explicitly with `-N`).
+  * Deterministic `Peer ID -> IPv6 ULA` (`fd00::/8`) and MAC address mapping with `IFF_NOARP`.
+  * Local IPv6 traffic (`0x86DD`) is routed over E2E `MYCEL_PORT_TUN_IPV6` (port `1`), while local native Mycel application frames are mirrored on the TAP with EtherType `0x88B5` (IEEE 802 Local Experimental) so Wireshark displays both protocols separately without exposing relayed transit traffic.
 * **Application Port Multiplexing & Daemon Ergonomics:**
   * 32-bit application ports (`src_port`, `dst_port`) encapsulated inside E2E-encrypted `DATA` frames.
   * Exclusive IPC port ownership (`BIND_REQ` / `UNBIND_REQ`) in `myceld` and `libmycel-client` so multiple local apps share one daemon without receiving each other's traffic.
-  * Automatic persistent identity storage by default (`-e` for RAM-only ephemeral mode) and unified XDG/system IPC socket resolution (`-s`, `MYCEL_SOCKET`, `$XDG_RUNTIME_DIR/mycel/`, `/run/mycel/`).
-  * Unified `epoll` reactor (`myceld`) with `timerfd`, `signalfd`, and privilege hardening (`setuid`/`setgid`, `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS`).
+  * Automatic persistent identity storage by default (`-e` for RAM-only ephemeral mode), unified XDG/system IPC socket resolution (`-s`, `MYCEL_SOCKET`, `$XDG_RUNTIME_DIR/mycel/`, `/run/mycel/`), and `mycel-ctl instances` discovery.
+  * Unified `epoll` reactor (`myceld`) with `timerfd`, `signalfd`, `libcap-ng` capability dropping, and process hardening (`setuid`/`setgid`, `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS`).
 
 ## Planned Features (Roadmap)
 
-* **Virtual Network Interface (Linux TUN):**
-  * Expose each node as a dedicated Linux network interface (`mycel0`, `mycel1`, ...) visible in `ip a` / `ifconfig` and natively inspectable in cleartext with Wireshark for local RX/TX traffic (excluding relayed transit frames).
-  * Deterministic `Peer ID -> IPv6 ULA` address mapping to allow unmodified IPv6 applications (`ssh`, `ping`, browsers) to communicate over the mesh, paired with `libcap-ng` (`CAP_NET_ADMIN`) privilege dropping.
+* **Wireshark Lua Dissector:**
+  * Provide a Lua dissector hooked to EtherType `0x88B5` to decode Mycel application ports and payloads directly inside Wireshark.
 * **Low-Level Transports (L2 / L3) & Fragmentation:**
   * Raw Ethernet (`AF_PACKET`, L2) for zero-configuration local mesh links without an IP stack.
   * Raw IP (`SOCK_RAW`, L3) for direct IPv4/IPv6 encapsulation.
@@ -73,12 +76,14 @@ ctest --test-dir build --output-on-failure
    ```bash
    ./build/myceld -s /tmp/mycel-a.sock -k /tmp/node-a.key -l udp://127.0.0.1:7777
    ```
+   *(Run with `sudo` or `setcap cap_net_admin+ep ./build/myceld` to automatically attach `mycel0`.)*
 2. **Start Node B (bootstrapping to Node A):**
    ```bash
    ./build/myceld -s /tmp/mycel-b.sock -k /tmp/node-b.key -l udp://127.0.0.1:7778 -p udp://127.0.0.1:7777
    ```
 3. **Inspect & exchange E2E-encrypted messages on application port `4200` via `mycel-ctl`:**
    ```bash
+   ./build/mycel-ctl instances
    ./build/mycel-ctl -s /tmp/mycel-a.sock status
    ./build/mycel-ctl -s /tmp/mycel-a.sock peers
    ./build/mycel-ctl -s /tmp/mycel-b.sock listen 4200

@@ -4,6 +4,7 @@
 
 #include "daemon/privs.h"
 
+#include <cap-ng.h>
 #include <grp.h>
 #include <pwd.h>
 #include <sys/prctl.h>
@@ -52,6 +53,13 @@ MycelPrivsErr mycelDaemonApplyPrivs(const MycelPrivsConfig* cfg) {
 				(geteuid() == target_uid) &&
 				(getegid() == target_gid);
 			output = dropped ? MYCEL_PRIVS_OK : MYCEL_PRIVS_ERR_DROP;
+		}
+
+		if (output == MYCEL_PRIVS_OK) {
+			capng_clear(CAPNG_SELECT_CAPS);
+			output = (capng_apply(CAPNG_SELECT_CAPS) == 0)
+				? MYCEL_PRIVS_OK
+				: MYCEL_PRIVS_ERR_DROP;
 		}
 
 		if ((output == MYCEL_PRIVS_OK) && cfg->disable_dumpable) {

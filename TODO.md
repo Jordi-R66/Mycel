@@ -4,7 +4,7 @@
 - [x] **Default identity persistence:** Load/create identity automatically from `$XDG_STATE_HOME/mycel/identity.key` (or `/var/lib/mycel/identity.key` when running as root); add `-e` to opt into RAM-only ephemeral keys.
 - [x] **Unified IPC socket resolution:** Align `myceld`, `libmycel-client`, and `mycel-ctl` on a deterministic fallback order: `-s <path>` -> `MYCEL_SOCKET` -> `$XDG_RUNTIME_DIR/mycel/myceld.sock` -> `/run/mycel/myceld.sock`.
 - [x] **Outbound-only / ephemeral port mode:** Allow starting `myceld -o` without declaring fixed listening ports (UDP bound to ephemeral port `:0`).
-- [ ] **Instance discovery:** Add a `mycel-ctl instances` helper to list active sockets under `$XDG_RUNTIME_DIR/mycel/` and `/run/mycel/`.
+- [x] **Instance discovery:** Add `mycel-ctl instances` to list active/stale sockets under `$XDG_RUNTIME_DIR/mycel/` and `/run/mycel/`.
 
 ## v0.2 - End-to-End (E2E) Encryption over Multi-Hop Relays
 - [x] **Logical E2E PQ sessions:** Establish end-to-end ML-KEM-768 + ML-DSA-65 sessions between source and destination peers tunneled through multi-hop relayed frames.
@@ -16,12 +16,13 @@
 - [x] **IPC `LISTENING` mode:** Add `BIND_REQ` / `UNBIND_REQ` IPC opcodes in `src/common/ipc.{h,c}`, `src/daemon/loop.c`, and `libmycel-client` so incoming frames are routed exclusively to clients bound to the matching `dst_port` instead of broadcast to all IPC clients.
 - [x] **CLI support:** Update `mycel-ctl send <peer_hex> <dst_port> <msg> [src_port]` and `mycel-ctl listen <port> [timeout_ms]`.
 
-## v0.3 - Virtual Linux Network Interface (TUN)
-- [ ] **TUN driver (`src/daemon/tun.{h,c}`):** Create one virtual `IFF_TUN | IFF_NO_PI` interface per daemon (`mycel0`, `mycel1`, ...) visible in `ip a` / `ifconfig`, integrated into the `epoll` reactor.
-- [ ] **IPv6 ULA addressing & Wireshark compatibility:** Map 256-bit `PeerId` deterministically to an IPv6 ULA (`fd00::/8` + 120 bits) and inject only local RX/TX IPv6 packets into the TUN device so Wireshark captures local traffic in cleartext while transit relay traffic never touches the virtual interface.
-- [ ] **Fine-grained capability dropping:** Use `libcap-ng` in `src/daemon/privs.c` to drop `CAP_NET_ADMIN` / `CAP_NET_RAW` cleanly after interface creation.
+## v0.2 - Virtual Linux Network Interface (TAP)
+- [x] **TAP driver (`src/daemon/tun.{h,c}`):** Automatically create one virtual `IFF_TAP | IFF_NO_PI` interface per daemon (`mycel0`, `mycel1`, ...) with `IFF_NOARP`, integrated into the `epoll` reactor (with graceful fallback if `CAP_NET_ADMIN` is absent, `-n <name>` override, and `-N` to disable).
+- [x] **IPv6 ULA addressing & Wireshark visibility:** Map 256-bit `PeerId` deterministically to an IPv6 ULA (`fd00::/8`) and MAC address; carry local IPv6 (`0x86DD`) over E2E port `1` and mirror local native Mycel frames with EtherType `0x88B5` while keeping relayed transit traffic off the virtual interface.
+- [x] **Fine-grained capability dropping:** Use `libcap-ng` in `src/daemon/privs.c` to drop `CAP_NET_ADMIN` cleanly after interface creation.
 
-## Routing & Passive Telemetry (`node.c`)
+## v0.3 - Wireshark Dissector, Routing & Passive Telemetry
+- [ ] **Wireshark Lua dissector:** Write a Lua dissector registered on EtherType `0x88B5` to inspect Mycel `src_port`, `dst_port`, and application payloads in Wireshark.
 - [x] Feed RTT samples from `MYCEL_FRAME_PING` / `MYCEL_FRAME_PONG` exchanges into `mycelDhtRecordLinkSample()`.
 - [x] Record congestion signals when `mycelTransportSend()` returns `MYCEL_TRANSPORT_ERR_WOULD_BLOCK`.
 - [x] Select relay next-hop in `node.c` using `mycelDhtComputeLinkCost()` among the closest Kademlia candidates.

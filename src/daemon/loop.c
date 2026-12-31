@@ -24,7 +24,8 @@ typedef enum mycel_epoll_tag_kind : uint8_t {
 	MYCEL_TAG_TIMER = 2U,
 	MYCEL_TAG_SIGNAL = 3U,
 	MYCEL_TAG_IFACE = 4U,
-	MYCEL_TAG_IPC_CLIENT = 5U
+	MYCEL_TAG_IPC_CLIENT = 5U,
+	MYCEL_TAG_TAP = 6U
 } MycelEpollTagKind;
 
 static inline uint64_t mycelDaemonMakeTag(MycelEpollTagKind kind, uint32_t id) {
@@ -83,6 +84,88 @@ static int8_t mycelDaemonMapNodeErr(MycelNodeErr err) {
 	}
 
 	return mapped;
+}
+
+static bool mycelDaemonResolvePeerByIpv6(
+	const MycelNode* node,
+	const uint8_t ipv6[MYCEL_TAP_IPV6_SIZE],
+	MycelPeerIdPtr out_peer_id
+) {
+	bool found = false;
+
+	if ((node != nullptr) && (ipv6 != nullptr) && (out_peer_id != nullptr) && (ipv6[0] == 0xFDU)) {
+		memset(out_peer_id, 0, sizeof(*out_peer_id));
+
+		if (node->sessions.sessions != nullptr) {
+			for (size_t i = 0U; (i < node->sessions.max_sessions) && (!found); i++) {
+				const MycelSession* sess = &node->sessions.sessions[i];
+				if ((sess->state == MYCEL_SESSION_ESTABLISHED) &&
+					(memcmp(sess->remote_peer_id.bytes, &ipv6[1], (size_t)MYCEL_TAP_IPV6_SIZE - 1U) == 0)) {
+					*out_peer_id = sess->remote_peer_id;
+					found = true;
+				}
+			}
+		}
+
+		if ((!found) && (node->e2e_sessions.sessions != nullptr)) {
+			for (size_t i = 0U; (i < node->e2e_sessions.max_sessions) && (!found); i++) {
+				const MycelSession* sess = &node->e2e_sessions.sessions[i];
+				if ((sess->state == MYCEL_SESSION_ESTABLISHED) &&
+					(memcmp(sess->remote_peer_id.bytes, &ipv6[1], (size_t)MYCEL_TAP_IPV6_SIZE - 1U) == 0)) {
+					*out_peer_id = sess->remote_peer_id;
+					found = true;
+				}
+			}
+		}
+	}
+
+	return found;
+}
+
+static void mycelDaemonHandleTapRead(MycelDaemonLoopPtr loop, uint64_t now_ms) {
+	if ((loop != nullptr) && loop->tap.is_open) {
+		uint8_t frame_buf[MYCEL_TAP_MAX_FRAME_SIZE] = {};
+		bool stop = false;
+		size_t processed = 0U;
+
+		while ((!stop) && (processed < (size_t)MYCEL_NODE_MAX_POLL_BATCH)) {
+			size_t frame_len = 0U;
+			const MycelTapErr t_err = mycelTapReadFrame(&loop->tap, frame_buf, sizeof(frame_buf), &frame_len);
+
+			if (t_err == MYCEL_TAP_OK) {
+				processed++;
+
+				if (frame_len >= (size_t)MYCEL_TAP_ETH_HDR_SIZE) {
+					const uint16_t ethertype = (uint16_t)(((uint16_t)frame_buf[12] << 8U) | (uint16_t)frame_buf[13]);
+					const uint8_t* payload = frame_buf + (size_t)MYCEL_TAP_ETH_HDR_SIZE;
+					const size_t payload_len = frame_len - (size_t)MYCEL_TAP_ETH_HDR_SIZE;
+
+					if ((ethertype == (uint16_t)MYCEL_TAP_ETHERTYPE_IPV6) &&
+						(payload_len >= 40U) &&
+						((payload[0] >> 4U) == 6U)) {
+						MycelPeerId dest_id = {};
+						if (mycelDaemonResolvePeerByIpv6(loop->node, &payload[24], &dest_id)) {
+							const size_t app_len = (size_t)MYCEL_DAEMON_APP_HEADER_SIZE + payload_len;
+							uint8_t* app_buf = (uint8_t*)malloc(app_len);
+
+							if (app_buf != nullptr) {
+								MycelWireWriter w = {};
+								if ((mycelWireWriterInit(&w, app_buf, app_len) == MYCEL_WIRE_OK) &&
+									(mycelWireWriteU32(&w, (uint32_t)MYCEL_PORT_TUN_IPV6) == MYCEL_WIRE_OK) &&
+									(mycelWireWriteU32(&w, (uint32_t)MYCEL_PORT_TUN_IPV6) == MYCEL_WIRE_OK) &&
+									(mycelWireWriteBytes(&w, payload, payload_len) == MYCEL_WIRE_OK)) {
+									(void)mycelNodeSendData(loop->node, &dest_id, app_buf, mycelWireWriterLen(&w), now_ms);
+								}
+								free(app_buf);
+							}
+						}
+					}
+				}
+			} else {
+				stop = true;
+			}
+		}
+	}
 }
 
 static bool mycelDaemonClientHasPort(const MycelIpcClient* client, uint32_t port) {
@@ -509,6 +592,19 @@ static bool mycelDaemonDispatchIpcRequest(
 								now_ms
 							);
 							status = mycelDaemonMapNodeErr(n_err);
+
+							if ((n_err == MYCEL_NODE_OK) && loop->tap.is_open) {
+								uint8_t dst_mac[MYCEL_TAP_MAC_SIZE] = {};
+								(void)mycelTapDeriveMac(&dest_id, dst_mac);
+								(void)mycelTapWriteFrame(
+									&loop->tap,
+									dst_mac,
+									loop->tap.local_mac,
+									(uint16_t)MYCEL_TAP_ETHERTYPE_MYCEL,
+									app_buf,
+									mycelWireWriterLen(&w)
+								);
+							}
 						} else {
 							status = (int8_t)MYCEL_ERR_INTERNAL;
 						}
@@ -629,6 +725,7 @@ MycelDaemonErr mycelDaemonLoopInit(
 		loop->ipc_listen_fd = -1;
 		loop->timer_fd = -1;
 		loop->signal_fd = -1;
+		loop->tap.fd = -1;
 		for (size_t i = 0U; i < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS; i++) {
 			loop->clients[i].fd = -1;
 		}
@@ -745,6 +842,12 @@ void mycelDaemonLoopDestroy(MycelDaemonLoopPtr loop) {
 				mycelDaemonClientClose(loop, i);
 			}
 		}
+		if (loop->tap.is_open) {
+			if ((loop->epoll_fd >= 0) && (loop->tap.fd >= 0)) {
+				(void)epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, loop->tap.fd, nullptr);
+			}
+			mycelTapClose(&loop->tap);
+		}
 		if (loop->signal_fd >= 0) {
 			close(loop->signal_fd);
 			loop->signal_fd = -1;
@@ -769,10 +872,43 @@ void mycelDaemonLoopDestroy(MycelDaemonLoopPtr loop) {
 		loop->ipc_listen_fd = -1;
 		loop->timer_fd = -1;
 		loop->signal_fd = -1;
+		loop->tap.fd = -1;
 		for (size_t i = 0U; i < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS; i++) {
 			loop->clients[i].fd = -1;
 		}
 	}
+}
+
+MycelDaemonErr mycelDaemonLoopAttachTap(MycelDaemonLoopPtr loop, const char* tap_name, uint32_t mtu) {
+	MycelDaemonErr output = MYCEL_DAEMON_ERR_NULL;
+
+	if (loop != nullptr) {
+		output = (loop->initialized && (loop->epoll_fd >= 0) && (!loop->tap.is_open))
+			? MYCEL_DAEMON_OK
+			: MYCEL_DAEMON_ERR_STATE;
+
+		if (output == MYCEL_DAEMON_OK) {
+			const MycelTapErr t_err = mycelTapOpen(
+				&loop->tap,
+				tap_name,
+				&loop->node->sessions.local_identity.peer_id,
+				mtu
+			);
+			output = (t_err == MYCEL_TAP_OK) ? MYCEL_DAEMON_OK : MYCEL_DAEMON_ERR_IO;
+		}
+
+		if (output == MYCEL_DAEMON_OK) {
+			struct epoll_event ev = {};
+			ev.events = EPOLLIN;
+			ev.data.u64 = mycelDaemonMakeTag(MYCEL_TAG_TAP, 0U);
+			if (epoll_ctl(loop->epoll_fd, EPOLL_CTL_ADD, loop->tap.fd, &ev) != 0) {
+				mycelTapClose(&loop->tap);
+				output = MYCEL_DAEMON_ERR_IO;
+			}
+		}
+	}
+
+	return output;
 }
 
 MycelDaemonErr mycelDaemonLoopAttachIface(MycelDaemonLoopPtr loop, const MycelNetIface* iface) {
@@ -857,6 +993,9 @@ MycelDaemonErr mycelDaemonLoopStep(MycelDaemonLoopPtr loop, int timeout_ms) {
 						(void)mycelNodePollIface(loop->node, (uint16_t)id, now_ms, &processed);
 						break;
 					}
+					case MYCEL_TAG_TAP:
+						mycelDaemonHandleTapRead(loop, now_ms);
+						break;
 					case MYCEL_TAG_IPC_CLIENT: {
 						const size_t idx = (size_t)id;
 						if (idx < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS) {
@@ -923,6 +1062,33 @@ void mycelDaemonLoopOnLocalData(void* user_ctx, const MycelIncomingMsg* msg) {
 			const uint8_t* app_payload = (app_payload_len > 0U)
 				? (msg->payload + (size_t)MYCEL_DAEMON_APP_HEADER_SIZE)
 				: nullptr;
+
+			if (loop->tap.is_open) {
+				MycelPeerId sender_id = {};
+				uint8_t src_mac[MYCEL_TAP_MAC_SIZE] = {};
+				memcpy(sender_id.bytes, msg->sender_id.bytes, (size_t)MYCEL_PEER_ID_SIZE);
+				(void)mycelTapDeriveMac(&sender_id, src_mac);
+
+				if (dst_port == (uint32_t)MYCEL_PORT_TUN_IPV6) {
+					(void)mycelTapWriteFrame(
+						&loop->tap,
+						loop->tap.local_mac,
+						src_mac,
+						(uint16_t)MYCEL_TAP_ETHERTYPE_IPV6,
+						app_payload,
+						app_payload_len
+					);
+				} else {
+					(void)mycelTapWriteFrame(
+						&loop->tap,
+						loop->tap.local_mac,
+						src_mac,
+						(uint16_t)MYCEL_TAP_ETHERTYPE_MYCEL,
+						msg->payload,
+						msg->payload_len
+					);
+				}
+			}
 
 			const size_t encoded_cap = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + (sizeof(uint32_t) * 2U) + sizeof(uint64_t) + app_payload_len;
 			uint8_t* encoded = (uint8_t*)malloc(encoded_cap);

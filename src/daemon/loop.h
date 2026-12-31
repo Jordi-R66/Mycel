@@ -8,6 +8,7 @@
 
 #include "common/ipc.h"
 #include "core/node.h"
+#include "daemon/tun.h"
 
 #pragma region Daemon loop constants and errors
 
@@ -61,6 +62,7 @@ typedef struct mycel_daemon_loop {
 	bool initialized;
 	uint32_t tick_interval_ms;
 	char ipc_socket_path[MYCEL_DAEMON_IPC_PATH_MAX];
+	MycelTap tap;
 	MycelIpcClient clients[MYCEL_DAEMON_MAX_IPC_CLIENTS];
 } MycelDaemonLoop, * MycelDaemonLoopPtr;
 
@@ -81,8 +83,11 @@ MycelDaemonErr mycelDaemonLoopInit(
 	bool enable_signalfd
 );
 
-/// Closes all connected IPC clients, file descriptors, removes the IPC socket file, and zeroes loop.
+/// Closes all connected IPC clients, the virtual TAP interface, file descriptors, removes the IPC socket, and zeroes loop.
 void mycelDaemonLoopDestroy(MycelDaemonLoopPtr loop);
+
+/// Opens a virtual Linux TAP interface (e.g. "mycel0" or "mycel%d") and registers it into the epoll reactor.
+MycelDaemonErr mycelDaemonLoopAttachTap(MycelDaemonLoopPtr loop, const char* tap_name, uint32_t mtu);
 
 /// Registers an open network interface file descriptor into the daemon epoll reactor.
 MycelDaemonErr mycelDaemonLoopAttachIface(MycelDaemonLoopPtr loop, const MycelNetIface* iface);
@@ -100,8 +105,8 @@ MycelDaemonErr mycelDaemonLoopRun(MycelDaemonLoopPtr loop);
 void mycelDaemonLoopStop(MycelDaemonLoopPtr loop);
 
 /// Node callback invoked when a DATA frame reaches this local node.
-/// Extracts the 8-byte application port header and forwards the payload only to the IPC client
-/// that has bound dst_port.
+/// Extracts the 8-byte application port header, mirrors/injects local traffic into the TAP device,
+/// and forwards the payload only to the IPC client that has bound dst_port.
 void mycelDaemonLoopOnLocalData(void* user_ctx, const MycelIncomingMsg* msg);
 
 #pragma endregion

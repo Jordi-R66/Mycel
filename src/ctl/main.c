@@ -2,14 +2,17 @@
 #define _GNU_SOURCE
 #endif
 
+#include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "mycel/client.h"
@@ -38,6 +41,7 @@ static void ctlPrintUsage(const char* prog) {
 		"Usage: %s [-s <socket_path>] <command> [args...]\n"
 		"Commands:\n"
 		"\tversion                                     Print libmycel-client API version\n"
+		"\tinstances                                   List active local myceld instances\n"
 		"\tstatus                                      Show local daemon status\n"
 		"\tpeers                                       List connected peers\n"
 		"\tsend <peer_hex> <dst_port> <msg> [src_port] Send a UTF-8 message to a peer port\n"
@@ -182,6 +186,69 @@ static bool ctlParsePort(const char* str, bool allow_zero, uint32_t* out_port) {
 #pragma endregion
 
 #pragma region Subcommands
+
+static void ctlScanSocketDir(const char* dir_path, size_t* out_found) {
+	if ((dir_path != nullptr) && (out_found != nullptr)) {
+		DIR* dir = opendir(dir_path);
+
+		if (dir != nullptr) {
+			const struct dirent* ent = nullptr;
+
+			while ((ent = readdir(dir)) != nullptr) {
+				if ((ent->d_name[0] != '.') && (strstr(ent->d_name, ".sock") != nullptr)) {
+					char full_path[PATH_MAX] = {};
+					const int n = snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->d_name);
+
+					if ((n > 0) && ((size_t)n < sizeof(full_path))) {
+						struct stat st = {};
+						if ((stat(full_path, &st) == 0) && S_ISSOCK(st.st_mode)) {
+							MycelClientPtr client = nullptr;
+							MycelNodeStatus status = {};
+							(*out_found)++;
+
+							if ((mycelClientConnect(&client, full_path) == MYCEL_OK) &&
+								(mycelClientGetStatus(client, &status) == MYCEL_OK)) {
+								fprintf(stdout, "%s  state=%-8s  peers=%" PRIu32 "  peer_id=", full_path, ctlStateStr(status.state), status.active_peers);
+								ctlPrintPeerId(stdout, &status.self_id);
+								fprintf(stdout, "\n");
+							} else {
+								fprintf(stdout, "%s  state=stale\n", full_path);
+							}
+
+							mycelClientDisconnect(client);
+						}
+					}
+				}
+			}
+
+			closedir(dir);
+		}
+	}
+}
+
+static int ctlCmdInstances(void) {
+	size_t found = 0U;
+	const char* xdg_rt = getenv("XDG_RUNTIME_DIR");
+	char user_dir[PATH_MAX] = {};
+
+	if ((xdg_rt != nullptr) && (xdg_rt[0] != '\0')) {
+		if (snprintf(user_dir, sizeof(user_dir), "%s/mycel", xdg_rt) > 0) {
+			ctlScanSocketDir(user_dir, &found);
+		}
+	} else {
+		if (snprintf(user_dir, sizeof(user_dir), "/tmp/mycel-%lu", (unsigned long)getuid()) > 0) {
+			ctlScanSocketDir(user_dir, &found);
+		}
+	}
+
+	ctlScanSocketDir("/run/mycel", &found);
+
+	if (found == 0U) {
+		fprintf(stdout, "no myceld instances found\n");
+	}
+
+	return EXIT_SUCCESS;
+}
 
 static int ctlCmdStatus(MycelClientPtr client) {
 	int exit_code = EXIT_FAILURE;
@@ -358,6 +425,8 @@ int main(int argc, char** argv) {
 				ver & 0xFFU
 			);
 			exit_code = EXIT_SUCCESS;
+		} else if ((strcmp(cmd, "instances") == 0) && (remaining == 0)) {
+			exit_code = ctlCmdInstances();
 		} else {
 			MycelClientPtr client = nullptr;
 			const MycelErr conn_err = mycelClientConnect(&client, socket_path);

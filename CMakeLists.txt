@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(mycel
-	VERSION 0.1.0
+	VERSION 0.2.0
 	DESCRIPTION "Transport-agnostic post-quantum P2P mesh networking stack"
 	LANGUAGES C
 )
@@ -77,6 +77,7 @@ add_executable(myceld
 	src/daemon/main.c
 	src/daemon/loop.c
 	src/daemon/privs.c
+	src/daemon/tun.c
 )
 target_include_directories(myceld
 	PRIVATE

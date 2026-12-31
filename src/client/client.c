@@ -2,6 +2,7 @@
 
 #include "mycel/client.h"
 #include "common/ipc.h"
+#include "common/paths.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -433,12 +434,15 @@ MYCEL_API MycelErr mycelClientConnect(MycelClientPtr* out_client, const char* so
 
 	if (out_client != nullptr) {
 		*out_client = nullptr;
-		const char* resolved_path = (socket_path != nullptr) ? socket_path : MYCEL_DEFAULT_SOCKET_PATH;
 		struct sockaddr_un addr = { 0 };
-		const size_t path_len = strlen(resolved_path);
+		char resolved_path[sizeof(addr.sun_path)] = { 0 };
+		size_t path_len = 0U;
 
-		if ((path_len > 0U) && (path_len < sizeof(addr.sun_path))) {
-			output = MYCEL_OK;
+		if (mycelResolveClientSocketPath(socket_path, resolved_path, sizeof(resolved_path))) {
+			path_len = strlen(resolved_path);
+			if ((path_len > 0U) && (path_len < sizeof(addr.sun_path))) {
+				output = MYCEL_OK;
+			}
 		}
 
 		MycelClientPtr client = nullptr;

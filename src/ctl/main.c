@@ -286,22 +286,22 @@ static int ctlCmdListen(MycelClientPtr client, int32_t timeout_ms) {
 
 int main(int argc, char** argv) {
 	int exit_code = EXIT_FAILURE;
-	const char* socket_path = MYCEL_DEFAULT_SOCKET_PATH;
+	const char* socket_path = nullptr;
 	bool show_help = false;
 	bool cli_ok = true;
 	int opt = -1;
 
 	while (cli_ok && ((opt = getopt(argc, argv, "s:h")) != -1)) {
 		switch (opt) {
-		case 's':
-			socket_path = optarg;
-			break;
-		case 'h':
-			show_help = true;
-			break;
-		default:
-			cli_ok = false;
-			break;
+			case 's':
+				socket_path = optarg;
+				break;
+			case 'h':
+				show_help = true;
+				break;
+			default:
+				cli_ok = false;
+				break;
 		}
 	}
 
@@ -331,7 +331,12 @@ int main(int argc, char** argv) {
 			const MycelErr conn_err = mycelClientConnect(&client, socket_path);
 
 			if (conn_err != MYCEL_OK) {
-				fprintf(stderr, "mycel-ctl: connect(%s) failed: %s\n", socket_path, mycelErrStr(conn_err));
+				fprintf(
+					stderr,
+					"mycel-ctl: connect(%s) failed: %s\n",
+					(socket_path != nullptr) ? socket_path : "auto",
+					mycelErrStr(conn_err)
+				);
 			} else {
 				if ((strcmp(cmd, "status") == 0) && (remaining == 0)) {
 					exit_code = ctlCmdStatus(client);

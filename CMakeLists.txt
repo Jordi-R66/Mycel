@@ -36,6 +36,7 @@ add_library(mycel_common OBJECT
 	src/common/wire.c
 	src/common/frame.c
 	src/common/ipc.c
+	src/common/paths.c
 )
 target_include_directories(mycel_common
 	PUBLIC

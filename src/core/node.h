@@ -10,6 +10,7 @@
 #include "common/frame.h"
 #include "core/session.h"
 #include "core/dht.h"
+#include "core/diag.h"
 #include "transport/transport.h"
 
 #pragma region Node constants and errors
@@ -61,10 +62,11 @@ typedef enum mycel_node_err : int8_t {
 
 /// Event callbacks invoked by MycelNode to decouple core logic from the daemon IPC layer.
 typedef struct mycel_node_callbacks {
-	void (*on_local_data)(void* user_ctx, const MycelIncomingMsg* msg);								///< Invoked when an E2E-authenticated DATA frame addressed to the local node arrives.
+	void (*on_local_data)(void* user_ctx, const MycelIncomingMsg* msg);										///< Invoked when an E2E-authenticated DATA frame addressed to the local node arrives.
 	void (*on_peer_connected)(void* user_ctx, const MycelPeerId* peer_id, const MycelEndpoint* endpoint);	///< Invoked when a post-quantum link session reaches MYCEL_SESSION_ESTABLISHED.
-	void (*on_peer_disconnected)(void* user_ctx, const MycelPeerId* peer_id);						///< Invoked when an established peer link session is closed or evicted.
-	void* user_ctx;																					///< Opaque caller-owned context passed back to all callbacks.
+	void (*on_peer_disconnected)(void* user_ctx, const MycelPeerId* peer_id);								///< Invoked when an established peer link session is closed or evicted.
+	void (*on_diag_result)(void* user_ctx, const MycelPeerId* peer_id, const MycelDiagResult* result);		///< Invoked when a DIAG_SPEEDTEST_RESULT frame is received from peer_id.
+	void* user_ctx;																							///< Opaque caller-owned context passed back to all callbacks.
 } MycelNodeCallbacks, * MycelNodeCallbacksPtr;
 
 /// Configuration parameters used when initializing a MycelNode instance.
@@ -73,6 +75,7 @@ typedef struct mycel_node_config {
 	size_t max_sessions;			///< Session table capacity (0 uses MYCEL_SESSION_DEFAULT_MAX_PEERS).
 	uint64_t dht_stale_timeout_ms;	///< DHT inactivity eviction threshold (0 uses default).
 	uint64_t ping_timeout_ms;		///< PING probe timeout in ms (0 uses default).
+	MycelDiagPolicy diag_policy;	///< Responder speedtest policy (defaults to allow_incoming = false).
 	MycelNodeCallbacks callbacks;	///< Optional upper-layer event hooks.
 } MycelNodeConfig, * MycelNodeConfigPtr;
 
@@ -111,12 +114,13 @@ typedef struct mycel_pending_e2e {
 	size_t payload_len;		///< Length of payload in bytes.
 } MycelPendingE2e, * MycelPendingE2ePtr;
 
-/// Top-level core node aggregating link/E2E sessions, Kademlia DHT, transports, and telemetry counters.
+/// Top-level core node aggregating link/E2E sessions, Kademlia DHT, diagnostics, transports, and telemetry counters.
 typedef struct mycel_node {
 	MycelNodeState state;													///< Current operational state (MycelNodeState).
 	MycelSessionManager sessions;											///< Hop-by-hop link session table and anti-DoS cookies.
 	MycelSessionManager e2e_sessions;										///< End-to-end node-to-node session table.
 	MycelDhtTable dht;														///< Kademlia routing table and passive link metrics.
+	MycelDiagManager diag;													///< On-demand diagnostic speedtest policy and session manager.
 	MycelTransportManager transport;										///< Multi-interface network transport registry.
 	MycelNodeCallbacks callbacks;											///< Registered daemon/test callbacks.
 	MycelPendingPing pending_pings[MYCEL_NODE_MAX_PENDING_PINGS];			///< Active RTT/liveness probes.
@@ -165,6 +169,9 @@ MycelNodeErr mycelNodeAddIface(
 /// Closes and detaches the local network interface identified by iface_id.
 MycelNodeErr mycelNodeRemoveIface(MycelNodePtr node, uint16_t iface_id);
 
+/// Hot-reloads the responder diagnostic speedtest policy (e.g. on SIGHUP).
+MycelNodeErr mycelNodeUpdateDiagPolicy(MycelNodePtr node, const MycelDiagPolicy* policy);
+
 #pragma endregion
 
 #pragma region Peer operations, routing and event processing
@@ -201,7 +208,25 @@ MycelNodeErr mycelNodeSendFindNode(
 	uint64_t now_ms
 );
 
-/// Drains up to MYCEL_NODE_MAX_POLL_BATCH frames from iface_id, handling handshakes, control, E2E delivery, and relaying.
+/// Sends a DIAG_SPEEDTEST_REQ frame to an established peer_id that negotiated MYCEL_CAP_DIAG.
+MycelNodeErr mycelNodeSendDiagReq(
+	MycelNodePtr node,
+	const MycelPeerId* peer_id,
+	const MycelDiagReq* req,
+	uint64_t now_ms
+);
+
+/// Sends a sequenced DIAG_SPEEDTEST_DATA frame to an established peer_id that negotiated MYCEL_CAP_DIAG.
+MycelNodeErr mycelNodeSendDiagData(
+	MycelNodePtr node,
+	const MycelPeerId* peer_id,
+	const MycelDiagDataHdr* hdr,
+	const uint8_t* payload,
+	size_t payload_len,
+	uint64_t now_ms
+);
+
+/// Drains up to MYCEL_NODE_MAX_POLL_BATCH frames from iface_id, handling handshakes, control, E2E delivery, diagnostics, and relaying.
 MycelNodeErr mycelNodePollIface(
 	MycelNodePtr node,
 	uint16_t iface_id,
@@ -209,7 +234,7 @@ MycelNodeErr mycelNodePollIface(
 	size_t* out_processed
 );
 
-/// Runs periodic maintenance: cookie rotation, link/E2E handshake expiry, stale DHT eviction, E2E queue expiry, ACK/PING timeouts, and burst window expiry.
+/// Runs periodic maintenance: cookie rotation, link/E2E handshake expiry, stale DHT eviction, E2E queue expiry, ACK/PING/diag timeouts, and burst window expiry.
 void mycelNodeTick(MycelNodePtr node, uint64_t now_ms);
 
 #pragma endregion

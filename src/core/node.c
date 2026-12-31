@@ -297,6 +297,33 @@ static MycelNodeErr mycelNodeSealAndSend(
 	return output;
 }
 
+static void mycelNodeSendDiagResultFrame(
+	MycelNodePtr node,
+	MycelSessionPtr session,
+	const MycelDiagResult* result,
+	uint64_t now_ms
+) {
+	if ((node != nullptr) && (session != nullptr) && (result != nullptr)) {
+		uint8_t payload[MYCEL_DIAG_RESULT_WIRE_SIZE] = {};
+		MycelWireWriter w = {};
+
+		if ((mycelWireWriterInit(&w, payload, sizeof(payload)) == MYCEL_WIRE_OK) &&
+			(mycelDiagEncodeResult(&w, result) == MYCEL_DIAG_OK)) {
+			(void)mycelNodeSealAndSend(
+				node,
+				session,
+				MYCEL_FRAME_EXTENDED,
+				(uint8_t)MYCEL_FLAG_DIRECT,
+				1U,
+				nullptr,
+				payload,
+				mycelWireWriterLen(&w),
+				now_ms
+			);
+		}
+	}
+}
+
 static void mycelNodeRegisterEstablishedPeer(
 	MycelNodePtr node,
 	const MycelSession* session,
@@ -728,6 +755,89 @@ static void mycelNodeHandleFindNodeRespFrame(
 	}
 }
 
+static void mycelNodeHandleExtendedFrame(
+	MycelNodePtr node,
+	MycelSessionPtr session,
+	const MycelFrame* frame,
+	uint64_t now_ms
+) {
+	if ((node != nullptr) && (session != nullptr) && (frame != nullptr)) {
+		bool handled = false;
+
+		if ((frame->payload != nullptr) && (frame->header.payload_len > 0U)) {
+			const uint8_t opcode = frame->payload[0];
+			MycelWireReader r = {};
+
+			if (mycelWireReaderInit(&r, frame->payload, (size_t)frame->header.payload_len) == MYCEL_WIRE_OK) {
+				if (opcode == (uint8_t)MYCEL_EXT_DIAG_SPEEDTEST_REQ) {
+					MycelDiagReq req = {};
+					if (mycelDiagDecodeReq(&r, &req) == MYCEL_DIAG_OK) {
+						const MycelDiagStatus st = mycelDiagEvaluateIncomingReq(
+							&node->diag,
+							&session->remote_peer_id,
+							session->negotiated_caps,
+							&req,
+							now_ms
+						);
+						if (st != MYCEL_DIAG_STATUS_OK) {
+							const MycelDiagResult denial = {
+								.test_id = req.test_id,
+								.status = st
+							};
+							mycelNodeSendDiagResultFrame(node, session, &denial, now_ms);
+						}
+						handled = true;
+					}
+				} else if (opcode == (uint8_t)MYCEL_EXT_DIAG_SPEEDTEST_DATA) {
+					MycelDiagDataHdr hdr = {};
+					const uint8_t* test_payload = nullptr;
+					size_t test_len = 0U;
+
+					if (mycelDiagDecodeData(&r, &hdr, &test_payload, &test_len) == MYCEL_DIAG_OK) {
+						const MycelDhtEntry* dht_entry = mycelDhtFindExact(&node->dht, &session->remote_peer_id);
+						const uint32_t rtt_ms = (dht_entry != nullptr) ? dht_entry->metrics.rtt_ewma_ms : 0U;
+						bool cap_reached = false;
+
+						if (mycelDiagRecordDataPacket(
+							&node->diag,
+							&session->remote_peer_id,
+							&hdr,
+							test_len,
+							rtt_ms,
+							now_ms,
+							&cap_reached
+						) == MYCEL_DIAG_OK) {
+							if (cap_reached) {
+								MycelDiagResult res = {};
+								if (mycelDiagFinalizeSession(&node->diag, MYCEL_DIAG_STATUS_OK, now_ms, &res) == MYCEL_DIAG_OK) {
+									mycelNodeSendDiagResultFrame(node, session, &res, now_ms);
+								}
+							}
+							handled = true;
+						}
+					}
+				} else if (opcode == (uint8_t)MYCEL_EXT_DIAG_SPEEDTEST_RESULT) {
+					MycelDiagResult res = {};
+					if (mycelDiagDecodeResult(&r, &res) == MYCEL_DIAG_OK) {
+						if (node->callbacks.on_diag_result != nullptr) {
+							node->callbacks.on_diag_result(
+								node->callbacks.user_ctx,
+								&session->remote_peer_id,
+								&res
+							);
+						}
+						handled = true;
+					}
+				}
+			}
+		}
+
+		if (!handled) {
+			node->dropped_frames++;
+		}
+	}
+}
+
 static void mycelNodeHandleDataFrame(
 	MycelNodePtr node,
 	MycelSessionPtr session,
@@ -908,6 +1018,9 @@ static void mycelNodeHandleDeliveredFrame(
 		case MYCEL_FRAME_ACK:
 			mycelNodeHandleAckFrame(node, session, frame, now_ms);
 			break;
+		case MYCEL_FRAME_EXTENDED:
+			mycelNodeHandleExtendedFrame(node, session, frame, now_ms);
+			break;
 		default:
 			node->dropped_frames++;
 			break;
@@ -968,6 +1081,12 @@ MycelNodeErr mycelNodeInit(
 		if (output == MYCEL_NODE_OK) {
 			const MycelDhtErr d_err = mycelDhtInit(&node->dht, &local_identity->peer_id, stale_ms);
 			output = (d_err == MYCEL_DHT_OK) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_DHT;
+		}
+
+		if (output == MYCEL_NODE_OK) {
+			const MycelDiagPolicy* diag_policy_opt = (cfg != nullptr) ? &cfg->diag_policy : nullptr;
+			const MycelDiagErr diag_err = mycelDiagManagerInit(&node->diag, diag_policy_opt);
+			output = (diag_err == MYCEL_DIAG_OK) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_STATE;
 		}
 
 		if (output == MYCEL_NODE_OK) {
@@ -1050,6 +1169,21 @@ MycelNodeErr mycelNodeRemoveIface(MycelNodePtr node, uint16_t iface_id) {
 			} else {
 				output = MYCEL_NODE_ERR_TRANSPORT;
 			}
+		}
+	}
+
+	return output;
+}
+
+MycelNodeErr mycelNodeUpdateDiagPolicy(MycelNodePtr node, const MycelDiagPolicy* policy) {
+	MycelNodeErr output = MYCEL_NODE_ERR_NULL;
+
+	if ((node != nullptr) && (policy != nullptr)) {
+		output = mycelNodeIsOperational(node) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_STATE;
+
+		if (output == MYCEL_NODE_OK) {
+			const MycelDiagErr d_err = mycelDiagManagerUpdatePolicy(&node->diag, policy);
+			output = (d_err == MYCEL_DIAG_OK) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_INVALID_ARG;
 		}
 	}
 
@@ -1339,6 +1473,105 @@ MycelNodeErr mycelNodeSendFindNode(
 	return output;
 }
 
+MycelNodeErr mycelNodeSendDiagReq(
+	MycelNodePtr node,
+	const MycelPeerId* peer_id,
+	const MycelDiagReq* req,
+	uint64_t now_ms
+) {
+	MycelNodeErr output = MYCEL_NODE_ERR_NULL;
+
+	if ((node != nullptr) && (peer_id != nullptr) && (req != nullptr)) {
+		output = mycelNodeIsOperational(node) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_STATE;
+
+		MycelSessionPtr session = nullptr;
+
+		if (output == MYCEL_NODE_OK) {
+			session = mycelSessionFindByPeerId(&node->sessions, peer_id);
+			const bool valid_sess = (session != nullptr) &&
+				(session->state == MYCEL_SESSION_ESTABLISHED) &&
+				((session->negotiated_caps & (uint32_t)MYCEL_CAP_DIAG) != 0U);
+			output = valid_sess ? MYCEL_NODE_OK : MYCEL_NODE_ERR_NO_ROUTE;
+		}
+
+		uint8_t payload[MYCEL_DIAG_REQ_WIRE_SIZE] = {};
+		MycelWireWriter w = {};
+
+		if (output == MYCEL_NODE_OK) {
+			const bool encoded = (mycelWireWriterInit(&w, payload, sizeof(payload)) == MYCEL_WIRE_OK) &&
+				(mycelDiagEncodeReq(&w, req) == MYCEL_DIAG_OK);
+			output = encoded ? MYCEL_NODE_OK : MYCEL_NODE_ERR_INVALID_ARG;
+		}
+
+		if (output == MYCEL_NODE_OK) {
+			output = mycelNodeSealAndSend(
+				node,
+				session,
+				MYCEL_FRAME_EXTENDED,
+				(uint8_t)MYCEL_FLAG_DIRECT,
+				1U,
+				nullptr,
+				payload,
+				mycelWireWriterLen(&w),
+				now_ms
+			);
+		}
+	}
+
+	return output;
+}
+
+MycelNodeErr mycelNodeSendDiagData(
+	MycelNodePtr node,
+	const MycelPeerId* peer_id,
+	const MycelDiagDataHdr* hdr,
+	const uint8_t* payload,
+	size_t payload_len,
+	uint64_t now_ms
+) {
+	MycelNodeErr output = MYCEL_NODE_ERR_NULL;
+	const bool valid_pt = (payload_len == 0U) || (payload != nullptr);
+
+	if ((node != nullptr) && (peer_id != nullptr) && (hdr != nullptr) && valid_pt) {
+		output = mycelNodeIsOperational(node) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_STATE;
+
+		MycelSessionPtr session = nullptr;
+
+		if (output == MYCEL_NODE_OK) {
+			session = mycelSessionFindByPeerId(&node->sessions, peer_id);
+			const bool valid_sess = (session != nullptr) &&
+				(session->state == MYCEL_SESSION_ESTABLISHED) &&
+				((session->negotiated_caps & (uint32_t)MYCEL_CAP_DIAG) != 0U);
+			output = valid_sess ? MYCEL_NODE_OK : MYCEL_NODE_ERR_NO_ROUTE;
+		}
+
+		uint8_t wire_payload[MYCEL_FRAME_SAFE_PAYLOAD_MAX] = {};
+		MycelWireWriter w = {};
+
+		if (output == MYCEL_NODE_OK) {
+			const bool encoded = (mycelWireWriterInit(&w, wire_payload, sizeof(wire_payload)) == MYCEL_WIRE_OK) &&
+				(mycelDiagEncodeData(&w, hdr, payload, payload_len) == MYCEL_DIAG_OK);
+			output = encoded ? MYCEL_NODE_OK : MYCEL_NODE_ERR_MSG_TOO_LARGE;
+		}
+
+		if (output == MYCEL_NODE_OK) {
+			output = mycelNodeSealAndSend(
+				node,
+				session,
+				MYCEL_FRAME_EXTENDED,
+				(uint8_t)MYCEL_FLAG_DIRECT,
+				1U,
+				nullptr,
+				wire_payload,
+				mycelWireWriterLen(&w),
+				now_ms
+			);
+		}
+	}
+
+	return output;
+}
+
 MycelNodeErr mycelNodePollIface(
 	MycelNodePtr node,
 	uint16_t iface_id,
@@ -1447,6 +1680,17 @@ void mycelNodeTick(MycelNodePtr node, uint64_t now_ms) {
 		mycelSessionManagerTick(&node->sessions, now_ms);
 		mycelSessionManagerTick(&node->e2e_sessions, now_ms);
 		(void)mycelDhtEvictStale(&node->dht, now_ms);
+
+		if (node->diag.session.active) {
+			const MycelPeerId diag_peer = node->diag.session.peer_id;
+			MycelDiagResult diag_res = {};
+			if (mycelDiagTick(&node->diag, now_ms, &diag_res)) {
+				MycelSessionPtr sess = mycelSessionFindByPeerId(&node->sessions, &diag_peer);
+				if ((sess != nullptr) && (sess->state == MYCEL_SESSION_ESTABLISHED)) {
+					mycelNodeSendDiagResultFrame(node, sess, &diag_res, now_ms);
+				}
+			}
+		}
 
 		for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_PENDING_E2E; i++) {
 			MycelPendingE2ePtr slot = &node->pending_e2e[i];

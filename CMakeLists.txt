@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(mycel
-	VERSION 0.3.0
+	VERSION 0.4.0
 	DESCRIPTION "Transport-agnostic post-quantum P2P mesh networking stack"
 	LANGUAGES C
 )
@@ -54,6 +54,7 @@ add_library(mycel SHARED
 	src/core/group.c
 	src/core/session.c
 	src/core/crypto.c
+	src/core/diag.c
 	src/transport/transport.c
 	src/transport/tcp.c
 	src/transport/udp.c
@@ -301,6 +302,7 @@ if(BUILD_TESTING)
 		src/core/identity.c
 		src/core/dht.c
 		src/core/node.c
+		src/core/diag.c
 		src/transport/transport.c
 		src/transport/udp.c
 		src/transport/tcp.c
@@ -335,4 +337,12 @@ if(BUILD_TESTING)
 	target_include_directories(test_group PRIVATE src include)
 	target_link_libraries(test_group PRIVATE mycel_common OpenSSL::Crypto cmocka)
 	add_test(NAME virtual_groups COMMAND test_group)
+
+	add_executable(test_diag
+		src/core/diag.c
+		tests/test_diag.c
+	)
+	target_include_directories(test_diag PRIVATE src include)
+	target_link_libraries(test_diag PRIVATE mycel_common cmocka)
+	add_test(NAME diagnostic_speedtest COMMAND test_diag)
 endif()

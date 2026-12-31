@@ -17,6 +17,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_compile_definitions(_GNU_SOURCE)
 
+find_package(Threads REQUIRED)
 find_package(OpenSSL 3.5 REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAPNG REQUIRED IMPORTED_TARGET libcap-ng)
@@ -182,4 +183,21 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME crypto_primitives COMMAND test_crypto)
+
+	add_executable(test_client
+		$<TARGET_OBJECTS:mycel_common>
+		src/client/client.c
+		tests/test_client.c
+	)
+	target_include_directories(test_client
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_client
+		PRIVATE
+			Threads::Threads
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME client_ipc COMMAND test_client)
 endif()

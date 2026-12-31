@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if ! getent group mycel >/dev/null 2>&1; then
+        addgroup --system mycel >/dev/null 2>&1 || true
+    fi
+    if ! getent passwd mycel >/dev/null 2>&1; then
+        adduser --system --ingroup mycel --home /var/lib/mycel \
+            --no-create-home --shell /usr/sbin/nologin mycel >/dev/null 2>&1 || true
+    fi
+
+    if command -v setcap >/dev/null 2>&1 && [ -x /usr/sbin/myceld ]; then
+        setcap cap_net_admin+ep /usr/sbin/myceld || true
+    fi
+
+    ldconfig || true
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

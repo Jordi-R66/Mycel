@@ -797,6 +797,7 @@ MycelDaemonErr mycelDaemonLoopInit(
 			sigemptyset(&mask);
 			sigaddset(&mask, SIGINT);
 			sigaddset(&mask, SIGTERM);
+			sigaddset(&mask, SIGHUP);
 
 			if (sigprocmask(SIG_BLOCK, &mask, nullptr) == 0) {
 				loop->signal_fd = signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);
@@ -833,6 +834,48 @@ MycelDaemonErr mycelDaemonLoopInit(
 	}
 
 	return output;
+}
+
+void mycelDaemonLoopSetReloadHandler(MycelDaemonLoopPtr loop, MycelDaemonReloadFn fn, void* user_ctx) {
+	if (loop != nullptr) {
+		loop->on_reload = fn;
+		loop->reload_ctx = user_ctx;
+	}
+}
+
+MycelDaemonErr mycelDaemonLoopSetTickInterval(MycelDaemonLoopPtr loop, uint32_t tick_interval_ms) {
+	MycelDaemonErr output = MYCEL_DAEMON_ERR_NULL;
+
+	if (loop != nullptr) {
+		if ((!loop->initialized) || (loop->timer_fd < 0)) {
+			output = MYCEL_DAEMON_ERR_STATE;
+		} else if ((tick_interval_ms == 0U) || (tick_interval_ms > 60000U)) {
+			output = MYCEL_DAEMON_ERR_INVALID_ARG;
+		} else {
+			struct itimerspec its = {};
+			its.it_interval.tv_sec = (time_t)(tick_interval_ms / 1000U);
+			its.it_interval.tv_nsec = (long)((tick_interval_ms % 1000U) * 1000000U);
+			its.it_value = its.it_interval;
+
+			if (timerfd_settime(loop->timer_fd, 0, &its, nullptr) == 0) {
+				loop->tick_interval_ms = tick_interval_ms;
+				output = MYCEL_DAEMON_OK;
+			} else {
+				output = MYCEL_DAEMON_ERR_IO;
+			}
+		}
+	}
+
+	return output;
+}
+
+void mycelDaemonLoopDetachTap(MycelDaemonLoopPtr loop) {
+	if ((loop != nullptr) && loop->tap.is_open) {
+		if ((loop->epoll_fd >= 0) && (loop->tap.fd >= 0)) {
+			(void)epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, loop->tap.fd, nullptr);
+		}
+		mycelTapClose(&loop->tap);
+	}
 }
 
 void mycelDaemonLoopDestroy(MycelDaemonLoopPtr loop) {
@@ -984,8 +1027,15 @@ MycelDaemonErr mycelDaemonLoopStep(MycelDaemonLoopPtr loop, int timeout_ms) {
 					}
 					case MYCEL_TAG_SIGNAL: {
 						struct signalfd_siginfo si = {};
-						(void)read(loop->signal_fd, &si, sizeof(si));
-						loop->running = false;
+						if (read(loop->signal_fd, &si, sizeof(si)) == (ssize_t)sizeof(si)) {
+							if (si.ssi_signo == (uint32_t)SIGHUP) {
+								if (loop->on_reload != nullptr) {
+									loop->on_reload(loop->reload_ctx);
+								}
+							} else {
+								loop->running = false;
+							}
+						}
 						break;
 					}
 					case MYCEL_TAG_IFACE: {

@@ -12,6 +12,7 @@
 
 #pragma region Daemon loop constants and errors
 
+/// Reactor limits, default timings, and buffer capacities for myceld.
 typedef enum mycel_daemon_const : uint32_t {
 	MYCEL_DAEMON_MAX_IPC_CLIENTS = 16U,
 	MYCEL_DAEMON_MAX_BOUND_PORTS = 16U,
@@ -24,6 +25,7 @@ typedef enum mycel_daemon_const : uint32_t {
 	MYCEL_DAEMON_IPC_BUF_SIZE = MYCEL_IPC_HEADER_SIZE + MYCEL_IPC_MAX_PAYLOAD_SIZE
 } MycelDaemonConst;
 
+/// Return status codes for daemon reactor operations.
 typedef enum mycel_daemon_err : int8_t {
 	MYCEL_DAEMON_OK = 0,
 	MYCEL_DAEMON_ERR_NULL = -1,
@@ -37,6 +39,10 @@ typedef enum mycel_daemon_err : int8_t {
 
 #pragma region Data structures
 
+/// Callback invoked when the daemon reactor receives SIGHUP for live configuration reload.
+typedef void (*MycelDaemonReloadFn)(void* user_ctx);
+
+/// Per-connection state for a local Unix domain IPC client.
 typedef struct mycel_ipc_client {
 	int fd;
 	bool active;
@@ -52,6 +58,7 @@ typedef struct mycel_ipc_client {
 	size_t bound_port_count;
 } MycelIpcClient, * MycelIpcClientPtr;
 
+/// Main epoll event loop state owning network interfaces, virtual TAP, timerfd, signalfd, and IPC clients.
 typedef struct mycel_daemon_loop {
 	MycelNodePtr node;
 	int epoll_fd;
@@ -63,6 +70,8 @@ typedef struct mycel_daemon_loop {
 	uint32_t tick_interval_ms;
 	char ipc_socket_path[MYCEL_DAEMON_IPC_PATH_MAX];
 	MycelTap tap;
+	MycelDaemonReloadFn on_reload;
+	void* reload_ctx;
 	MycelIpcClient clients[MYCEL_DAEMON_MAX_IPC_CLIENTS];
 } MycelDaemonLoop, * MycelDaemonLoopPtr;
 
@@ -74,7 +83,7 @@ typedef struct mycel_daemon_loop {
 #pragma region Daemon loop API
 
 /// Initializes the epoll reactor, binds the Unix IPC listening socket, sets up the periodic
-/// tick timerfd, optionally installs signalfd for SIGINT/SIGTERM, and attaches all open node interfaces.
+/// tick timerfd, optionally installs signalfd for SIGINT/SIGTERM/SIGHUP, and attaches all open node interfaces.
 MycelDaemonErr mycelDaemonLoopInit(
 	MycelDaemonLoopPtr loop,
 	MycelNodePtr node,
@@ -86,8 +95,17 @@ MycelDaemonErr mycelDaemonLoopInit(
 /// Closes all connected IPC clients, the virtual TAP interface, file descriptors, removes the IPC socket, and zeroes loop.
 void mycelDaemonLoopDestroy(MycelDaemonLoopPtr loop);
 
+/// Registers an optional SIGHUP callback used to reload runtime configuration without stopping the daemon.
+void mycelDaemonLoopSetReloadHandler(MycelDaemonLoopPtr loop, MycelDaemonReloadFn fn, void* user_ctx);
+
+/// Dynamically updates the periodic timerfd interval in milliseconds while the loop is running.
+MycelDaemonErr mycelDaemonLoopSetTickInterval(MycelDaemonLoopPtr loop, uint32_t tick_interval_ms);
+
 /// Opens a virtual Linux TAP interface (e.g. "mycel0" or "mycel%d") and registers it into the epoll reactor.
 MycelDaemonErr mycelDaemonLoopAttachTap(MycelDaemonLoopPtr loop, const char* tap_name, uint32_t mtu);
+
+/// Detaches and closes the active virtual Linux TAP interface if one is open.
+void mycelDaemonLoopDetachTap(MycelDaemonLoopPtr loop);
 
 /// Registers an open network interface file descriptor into the daemon epoll reactor.
 MycelDaemonErr mycelDaemonLoopAttachIface(MycelDaemonLoopPtr loop, const MycelNetIface* iface);

@@ -75,6 +75,7 @@ target_link_libraries(mycel
 
 add_executable(myceld
 	src/daemon/main.c
+	src/daemon/config.c
 	src/daemon/loop.c
 	src/daemon/privs.c
 	src/daemon/tun.c
@@ -126,6 +127,29 @@ install(TARGETS mycel-ctl
 install(DIRECTORY include/mycel
 	DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
+
+install(FILES packaging/myceld.conf
+	DESTINATION /etc/mycel
+)
+install(FILES packaging/myceld.service
+	DESTINATION /lib/systemd/system
+)
+
+set(CPACK_GENERATOR "DEB")
+set(CPACK_PACKAGE_NAME "mycel")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_CONTACT "Jordi Rocafort <jordi@rocafort.fr>")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${CPACK_PACKAGE_CONTACT}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Transport-agnostic post-quantum P2P mesh networking stack")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_DEBIAN_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libcap-ng0, libssl3t64 | libssl3, libcap2-bin, adduser")
+set(CPACK_DEBIAN_PACKAGE_CONFFILES "/etc/mycel/myceld.conf")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+	"${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/prerm"
+)
+include(CPack)
 
 if(BUILD_TESTING)
 	pkg_check_modules(CMOCKA REQUIRED IMPORTED_TARGET cmocka)

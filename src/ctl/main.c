@@ -45,7 +45,8 @@ static void ctlPrintUsage(const char* prog) {
 		"\tstatus                                      Show local daemon status\n"
 		"\tpeers                                       List connected peers\n"
 		"\tsend <peer_hex> <dst_port> <msg> [src_port] Send a UTF-8 message to a peer port\n"
-		"\tlisten <port> [timeout_ms]                  Bind a port and listen for messages (Ctrl+C to stop)\n",
+		"\tlisten <port> [timeout_ms]                  Bind a port and listen for messages (Ctrl+C to stop)\n"
+		"\tspeedtest <peer_hex> [duration_ms] [bytes]  Run an on-demand diagnostic speedtest\n",
 		(prog != nullptr) ? prog : "mycel-ctl"
 	);
 }
@@ -77,24 +78,20 @@ static const char* ctlTransportStr(int32_t transport) {
 	const char* label = "unknown";
 
 	switch ((MycelTransportKind)transport) {
-		case MYCEL_TRANSPORT_ETHERNET_L2:
-			label = "eth-l2";
-			break;
-
-		case MYCEL_TRANSPORT_RAW_IP_L3:
-			label = "raw-ip";
-			break;
-
-		case MYCEL_TRANSPORT_UDP:
-			label = "udp";
-			break;
-
-		case MYCEL_TRANSPORT_TCP:
-			label = "tcp";
-			break;
-
-		default:
-			break;
+	case MYCEL_TRANSPORT_ETHERNET_L2:
+		label = "eth-l2";
+		break;
+	case MYCEL_TRANSPORT_RAW_IP_L3:
+		label = "raw-ip";
+		break;
+	case MYCEL_TRANSPORT_UDP:
+		label = "udp";
+		break;
+	case MYCEL_TRANSPORT_TCP:
+		label = "tcp";
+		break;
+	default:
+		break;
 	}
 
 	return label;
@@ -381,6 +378,34 @@ static int ctlCmdListen(MycelClientPtr client, uint32_t port, int32_t timeout_ms
 	return exit_code;
 }
 
+static int ctlCmdSpeedtest(MycelClientPtr client, const char* peer_hex, uint32_t duration_ms, uint64_t max_bytes) {
+	int exit_code = EXIT_FAILURE;
+
+	if ((client != nullptr) && (peer_hex != nullptr)) {
+		MycelPublicPeerId dest_id = {};
+
+		if (!ctlParsePeerId(peer_hex, &dest_id)) {
+			fprintf(stderr, "mycel-ctl: invalid peer_id hex (expected 64 hex chars)\n");
+		} else {
+			MycelSpeedtestResult res = {};
+			const MycelErr err = mycelClientSpeedtest(client, &dest_id, duration_ms, max_bytes, &res);
+
+			if (err == MYCEL_OK) {
+				fprintf(stdout, "speedtest id=%" PRIu32 " status=%u duration=%" PRIu32 "ms\n", res.test_id, (unsigned)res.status, res.duration_ms);
+				fprintf(stdout, "  rx: %" PRIu64 " bytes (%" PRIu32 " B/s)\n", res.rx_bytes, res.rx_bps);
+				fprintf(stdout, "  tx: %" PRIu64 " bytes (%" PRIu32 " B/s)\n", res.tx_bytes, res.tx_bps);
+				fprintf(stdout, "  loss: %u.%u%%  jitter: %ums\n", (unsigned)(res.loss_permille / 10U), (unsigned)(res.loss_permille % 10U), (unsigned)res.jitter_ms);
+				fprintf(stdout, "  rtt (min/avg/max): %u/%u/%ums\n", (unsigned)res.rtt_min_ms, (unsigned)res.rtt_avg_ms, (unsigned)res.rtt_max_ms);
+				exit_code = EXIT_SUCCESS;
+			} else {
+				fprintf(stderr, "mycel-ctl: speedtest failed: %s\n", mycelErrStr(err));
+			}
+		}
+	}
+
+	return exit_code;
+}
+
 #pragma endregion
 
 int main(int argc, char** argv) {
@@ -392,15 +417,15 @@ int main(int argc, char** argv) {
 
 	while (cli_ok && ((opt = getopt(argc, argv, "s:h")) != -1)) {
 		switch (opt) {
-			case 's':
-				socket_path = optarg;
-				break;
-			case 'h':
-				show_help = true;
-				break;
-			default:
-				cli_ok = false;
-				break;
+		case 's':
+			socket_path = optarg;
+			break;
+		case 'h':
+			show_help = true;
+			break;
+		default:
+			cli_ok = false;
+			break;
 		}
 	}
 
@@ -478,6 +503,30 @@ int main(int argc, char** argv) {
 
 					if (args_ok) {
 						exit_code = ctlCmdListen(client, port, timeout_ms);
+					}
+				} else if ((strcmp(cmd, "speedtest") == 0) && (remaining >= 1) && (remaining <= 3)) {
+					uint32_t duration_ms = 2000U;
+					uint64_t max_bytes = 1048576ULL;
+					bool args_ok = true;
+
+					if (remaining >= 2) {
+						args_ok = ctlParsePort(argv[optind + 2], false, &duration_ms);
+					}
+					if (args_ok && (remaining == 3)) {
+						char* end = nullptr;
+						errno = 0;
+						const unsigned long long val = strtoull(argv[optind + 3], &end, 10);
+						if ((errno == 0) && (end != argv[optind + 3]) && (*end == '\0') && (val > 0ULL)) {
+							max_bytes = (uint64_t)val;
+						} else {
+							args_ok = false;
+						}
+					}
+
+					if (args_ok) {
+						exit_code = ctlCmdSpeedtest(client, argv[optind + 1], duration_ms, max_bytes);
+					} else {
+						fprintf(stderr, "mycel-ctl: invalid speedtest arguments\n");
 					}
 				} else {
 					ctlPrintUsage(argv[0]);

@@ -238,6 +238,9 @@ static MycelErr mycelDaemonClientUnbindPort(MycelDaemonLoopPtr loop, size_t idx,
 static void mycelDaemonClientClose(MycelDaemonLoopPtr loop, size_t idx) {
 	if ((loop != nullptr) && (idx < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS)) {
 		MycelIpcClientPtr client = &loop->clients[idx];
+		if (loop->speedtest_pending && (loop->speedtest_client_idx == idx)) {
+			loop->speedtest_pending = false;
+		}
 		if (client->fd >= 0) {
 			if (loop->epoll_fd >= 0) {
 				(void)epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, client->fd, nullptr);
@@ -624,6 +627,94 @@ static bool mycelDaemonDispatchIpcRequest(
 						loop,
 						idx,
 						MYCEL_IPC_OP_SEND_RESP,
+						(int8_t)MYCEL_ERR_INVALID_ARG,
+						nullptr,
+						0U
+					);
+				}
+			}
+			break;
+		}
+		case MYCEL_IPC_OP_SPEEDTEST_REQ: {
+			if (client->handshake_done && (payload != nullptr)) {
+				MycelWireReader r = {};
+				MycelPublicPeerId pub_dest = {};
+				uint32_t duration_ms = 0U;
+				uint64_t max_bytes = 0ULL;
+
+				if (loop->speedtest_pending) {
+					keep_alive = mycelDaemonClientQueueMsg(
+						loop,
+						idx,
+						MYCEL_IPC_OP_SPEEDTEST_RESP,
+						(int8_t)MYCEL_ERR_DENIED,
+						nullptr,
+						0U
+					);
+				} else if ((mycelWireReaderInit(&r, payload, (size_t)hdr->payload_len) == MYCEL_WIRE_OK) &&
+					(mycelIpcDecodeSpeedtestReq(&r, &pub_dest, &duration_ms, &max_bytes) == MYCEL_IPC_OK) &&
+					(duration_ms > 0U) &&
+					(max_bytes > 0ULL)) {
+					MycelPeerId dest_id = {};
+					memcpy(dest_id.bytes, pub_dest.bytes, (size_t)MYCEL_PEER_ID_SIZE);
+
+					loop->next_speedtest_id++;
+					if (loop->next_speedtest_id == 0U) {
+						loop->next_speedtest_id = 1U;
+					}
+
+					const MycelDiagReq req = {
+						.test_id = loop->next_speedtest_id,
+						.direction = MYCEL_DIAG_DIR_TX,
+						.duration_ms = duration_ms,
+						.max_bytes = max_bytes
+					};
+					const MycelNodeErr n_err = mycelNodeSendDiagReq(loop->node, &dest_id, &req, now_ms);
+
+					if (n_err == MYCEL_NODE_OK) {
+						loop->speedtest_pending = true;
+						loop->speedtest_client_idx = idx;
+						loop->speedtest_id = req.test_id;
+						loop->speedtest_peer = dest_id;
+						loop->speedtest_deadline_ms = now_ms + (uint64_t)duration_ms + 2000ULL;
+
+						uint8_t dummy_data[1024] = {};
+						uint64_t sent_total = 0ULL;
+						uint32_t seq = 0U;
+						bool send_ok = true;
+
+						while (send_ok && (sent_total < max_bytes) && (seq < 64U)) {
+							const size_t chunk = ((max_bytes - sent_total) < sizeof(dummy_data))
+								? (size_t)(max_bytes - sent_total)
+								: sizeof(dummy_data);
+							const MycelDiagDataHdr dh = {
+								.test_id = req.test_id,
+								.seq_num = seq,
+								.sent_ms = now_ms
+							};
+							if (mycelNodeSendDiagData(loop->node, &dest_id, &dh, dummy_data, chunk, now_ms) == MYCEL_NODE_OK) {
+								sent_total += (uint64_t)chunk;
+								seq++;
+							} else {
+								send_ok = false;
+							}
+						}
+						keep_alive = true;
+					} else {
+						keep_alive = mycelDaemonClientQueueMsg(
+							loop,
+							idx,
+							MYCEL_IPC_OP_SPEEDTEST_RESP,
+							mycelDaemonMapNodeErr(n_err),
+							nullptr,
+							0U
+						);
+					}
+				} else {
+					keep_alive = mycelDaemonClientQueueMsg(
+						loop,
+						idx,
+						MYCEL_IPC_OP_SPEEDTEST_RESP,
 						(int8_t)MYCEL_ERR_INVALID_ARG,
 						nullptr,
 						0U
@@ -1023,6 +1114,18 @@ MycelDaemonErr mycelDaemonLoopStep(MycelDaemonLoopPtr loop, int timeout_ms) {
 						uint64_t expirations = 0ULL;
 						(void)read(loop->timer_fd, &expirations, sizeof(expirations));
 						mycelNodeTick(loop->node, now_ms);
+						if (loop->speedtest_pending && (now_ms >= loop->speedtest_deadline_ms)) {
+							const size_t st_idx = loop->speedtest_client_idx;
+							loop->speedtest_pending = false;
+							(void)mycelDaemonClientQueueMsg(
+								loop,
+								st_idx,
+								MYCEL_IPC_OP_SPEEDTEST_RESP,
+								(int8_t)MYCEL_ERR_TIMEOUT,
+								nullptr,
+								0U
+							);
+						}
 						break;
 					}
 					case MYCEL_TAG_SIGNAL: {
@@ -1168,6 +1271,47 @@ void mycelDaemonLoopOnLocalData(void* user_ctx, const MycelIncomingMsg* msg) {
 			}
 
 			free(encoded);
+		}
+	}
+}
+
+void mycelDaemonLoopOnDiagResult(void* user_ctx, const MycelPeerId* peer_id, const MycelDiagResult* result) {
+	MycelDaemonLoopPtr loop = (MycelDaemonLoopPtr)user_ctx;
+
+	if ((loop != nullptr) && loop->initialized && loop->speedtest_pending &&
+		(peer_id != nullptr) && (result != nullptr) &&
+		(result->test_id == loop->speedtest_id) &&
+		mycelPeerIdEquals(peer_id, &loop->speedtest_peer)) {
+		const size_t idx = loop->speedtest_client_idx;
+		loop->speedtest_pending = false;
+
+		const MycelSpeedtestResult pub_res = {
+			.test_id = result->test_id,
+			.status = (uint8_t)result->status,
+			.duration_ms = result->duration_ms,
+			.rx_bytes = result->rx_bytes,
+			.tx_bytes = result->tx_bytes,
+			.rx_bps = result->rx_bps,
+			.tx_bps = result->tx_bps,
+			.loss_permille = result->loss_permille,
+			.jitter_ms = result->jitter_ms,
+			.rtt_min_ms = result->rtt_min_ms,
+			.rtt_avg_ms = result->rtt_avg_ms,
+			.rtt_max_ms = result->rtt_max_ms
+		};
+		uint8_t out_buf[64] = {};
+		MycelWireWriter w = {};
+
+		if ((mycelWireWriterInit(&w, out_buf, sizeof(out_buf)) == MYCEL_WIRE_OK) &&
+			(mycelIpcEncodeSpeedtestResp(&w, &pub_res) == MYCEL_IPC_OK)) {
+			(void)mycelDaemonClientQueueMsg(
+				loop,
+				idx,
+				MYCEL_IPC_OP_SPEEDTEST_RESP,
+				(int8_t)MYCEL_OK,
+				out_buf,
+				mycelWireWriterLen(&w)
+			);
 		}
 	}
 }

@@ -826,4 +826,60 @@ MYCEL_API MycelErr mycelClientRecv(MycelClientPtr client, MycelIncomingMsgPtr ou
 	return output;
 }
 
+MYCEL_API MycelErr mycelClientSpeedtest(
+	MycelClientPtr client,
+	const MycelPublicPeerId* peer_id,
+	uint32_t duration_ms,
+	uint64_t max_bytes,
+	MycelSpeedtestResultPtr out_result
+) {
+	MycelErr output = MYCEL_ERR_INVALID_ARG;
+
+	if ((client != nullptr) && (peer_id != nullptr) && (out_result != nullptr) &&
+		(duration_ms > 0U) && (max_bytes > 0ULL)) {
+		memset(out_result, 0, sizeof(*out_result));
+		uint8_t req_buf[(size_t)MYCEL_PUBLIC_PEER_ID_SIZE + sizeof(uint32_t) + sizeof(uint64_t)] = {};
+		MycelWireWriter w = {};
+		const MycelWireErr w_err = mycelWireWriterInit(&w, req_buf, sizeof(req_buf));
+		const MycelIpcErr ipc_err = (w_err == MYCEL_WIRE_OK)
+			? mycelIpcEncodeSpeedtestReq(&w, peer_id, duration_ms, max_bytes)
+			: MYCEL_IPC_ERR_WIRE;
+		output = (ipc_err == MYCEL_IPC_OK) ? MYCEL_OK : MYCEL_ERR_INTERNAL;
+
+		MycelIpcHeader resp_hdr = {};
+		const uint8_t* resp_payload = nullptr;
+
+		if (output == MYCEL_OK) {
+			output = mycelClientSendAndAwaitResp(
+				client,
+				MYCEL_IPC_OP_SPEEDTEST_REQ,
+				MYCEL_IPC_OP_SPEEDTEST_RESP,
+				req_buf,
+				mycelWireWriterLen(&w),
+				&resp_hdr,
+				&resp_payload
+			);
+		}
+
+		if (output == MYCEL_OK) {
+			output = mycelClientNormalizeStatus(resp_hdr.status);
+		}
+
+		if (output == MYCEL_OK) {
+			MycelWireReader r = {};
+			const MycelWireErr r_err = mycelWireReaderInit(&r, resp_payload, (size_t)resp_hdr.payload_len);
+			const MycelIpcErr dec_err = (r_err == MYCEL_WIRE_OK)
+				? mycelIpcDecodeSpeedtestResp(&r, out_result)
+				: MYCEL_IPC_ERR_WIRE;
+			output = (dec_err == MYCEL_IPC_OK) ? MYCEL_OK : MYCEL_ERR_INTERNAL;
+		}
+
+		if (output != MYCEL_OK) {
+			memset(out_result, 0, sizeof(*out_result));
+		}
+	}
+
+	return output;
+}
+
 #pragma endregion

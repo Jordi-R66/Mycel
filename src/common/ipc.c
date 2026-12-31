@@ -13,7 +13,7 @@ static inline bool mycelIpcVersionIsValid(uint8_t version) {
 
 static inline bool mycelIpcOpIsValid(uint8_t raw_op) {
 	bool output = (raw_op >= (uint8_t)MYCEL_IPC_OP_HELLO_REQ) &&
-		(raw_op <= (uint8_t)MYCEL_IPC_OP_UNBIND_RESP);
+		(raw_op <= (uint8_t)MYCEL_IPC_OP_SPEEDTEST_RESP);
 
 	return output;
 }
@@ -536,7 +536,6 @@ MycelIpcErr mycelIpcDecodeIncomingEvent(
 
 		if (output != MYCEL_IPC_OK) {
 			memset(out_sender_id, 0, sizeof(*out_sender_id));
-
 			*out_src_port = 0U;
 			*out_dst_port = 0U;
 			*out_timestamp_ms = 0ULL;
@@ -576,6 +575,140 @@ MycelIpcErr mycelIpcDecodePortReq(MycelWireReaderPtr r, uint32_t* out_port) {
 		if ((output == MYCEL_IPC_OK) && (mycelWireReaderRemaining(r) != 0U)) {
 			*out_port = 0U;
 			output = MYCEL_IPC_ERR_PAYLOAD_LEN;
+		}
+	}
+
+	return output;
+}
+
+MycelIpcErr mycelIpcEncodeSpeedtestReq(
+	MycelWireWriterPtr w,
+	const MycelPublicPeerId* dest_id,
+	uint32_t duration_ms,
+	uint64_t max_bytes
+) {
+	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
+
+	if ((w != nullptr) && (dest_id != nullptr)) {
+		const size_t wire_size = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + sizeof(uint32_t) + sizeof(uint64_t);
+		const size_t avail = (w->cap >= w->offset) ? (w->cap - w->offset) : 0U;
+		output = (avail >= wire_size) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+
+		if (output == MYCEL_IPC_OK) {
+			MycelWireErr w_err = mycelWireWriteBytes(w, dest_id->bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
+			if (w_err == MYCEL_WIRE_OK) {
+				w_err = mycelWireWriteU32(w, duration_ms);
+			}
+			if (w_err == MYCEL_WIRE_OK) {
+				w_err = mycelWireWriteU64(w, max_bytes);
+			}
+			output = (w_err == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+		}
+	}
+
+	return output;
+}
+
+MycelIpcErr mycelIpcDecodeSpeedtestReq(
+	MycelWireReaderPtr r,
+	MycelPublicPeerIdPtr out_dest_id,
+	uint32_t* out_duration_ms,
+	uint64_t* out_max_bytes
+) {
+	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
+
+	if (out_duration_ms != nullptr) {
+		*out_duration_ms = 0U;
+	}
+	if (out_max_bytes != nullptr) {
+		*out_max_bytes = 0ULL;
+	}
+
+	if ((r != nullptr) && (out_dest_id != nullptr) && (out_duration_ms != nullptr) && (out_max_bytes != nullptr)) {
+		memset(out_dest_id, 0, sizeof(*out_dest_id));
+		MycelWireErr r_err = mycelWireReadBytes(r, out_dest_id->bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
+
+		if (r_err == MYCEL_WIRE_OK) {
+			r_err = mycelWireReadU32(r, out_duration_ms);
+		}
+		if (r_err == MYCEL_WIRE_OK) {
+			r_err = mycelWireReadU64(r, out_max_bytes);
+		}
+
+		output = (r_err == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+
+		if ((output == MYCEL_IPC_OK) && (mycelWireReaderRemaining(r) != 0U)) {
+			output = MYCEL_IPC_ERR_PAYLOAD_LEN;
+		}
+
+		if (output != MYCEL_IPC_OK) {
+			memset(out_dest_id, 0, sizeof(*out_dest_id));
+			*out_duration_ms = 0U;
+			*out_max_bytes = 0ULL;
+		}
+	}
+
+	return output;
+}
+
+MycelIpcErr mycelIpcEncodeSpeedtestResp(
+	MycelWireWriterPtr w,
+	const MycelSpeedtestResult* result
+) {
+	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
+
+	if ((w != nullptr) && (result != nullptr)) {
+		const size_t wire_size = 43U;
+		const size_t avail = (w->cap >= w->offset) ? (w->cap - w->offset) : 0U;
+		output = (avail >= wire_size) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+
+		if (output == MYCEL_IPC_OK) {
+			const bool ok =
+				(mycelWireWriteU32(w, result->test_id) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU8(w, result->status) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU32(w, result->duration_ms) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU64(w, result->rx_bytes) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU64(w, result->tx_bytes) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU32(w, result->rx_bps) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU32(w, result->tx_bps) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU16(w, result->loss_permille) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU16(w, result->jitter_ms) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU16(w, result->rtt_min_ms) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU16(w, result->rtt_avg_ms) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU16(w, result->rtt_max_ms) == MYCEL_WIRE_OK);
+			output = ok ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+		}
+	}
+
+	return output;
+}
+
+MycelIpcErr mycelIpcDecodeSpeedtestResp(
+	MycelWireReaderPtr r,
+	MycelSpeedtestResultPtr out_result
+) {
+	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
+
+	if ((r != nullptr) && (out_result != nullptr)) {
+		memset(out_result, 0, sizeof(*out_result));
+		const bool ok =
+			(mycelWireReadU32(r, &out_result->test_id) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU8(r, &out_result->status) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU32(r, &out_result->duration_ms) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU64(r, &out_result->rx_bytes) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU64(r, &out_result->tx_bytes) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU32(r, &out_result->rx_bps) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU32(r, &out_result->tx_bps) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU16(r, &out_result->loss_permille) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU16(r, &out_result->jitter_ms) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU16(r, &out_result->rtt_min_ms) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU16(r, &out_result->rtt_avg_ms) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU16(r, &out_result->rtt_max_ms) == MYCEL_WIRE_OK);
+
+		output = ok ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+
+		if (output != MYCEL_IPC_OK) {
+			memset(out_result, 0, sizeof(*out_result));
 		}
 	}
 

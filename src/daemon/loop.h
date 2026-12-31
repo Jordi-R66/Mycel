@@ -73,6 +73,12 @@ typedef struct mycel_daemon_loop {
 	MycelDaemonReloadFn on_reload;
 	void* reload_ctx;
 	MycelIpcClient clients[MYCEL_DAEMON_MAX_IPC_CLIENTS];
+	bool speedtest_pending;
+	size_t speedtest_client_idx;
+	uint32_t speedtest_id;
+	uint32_t next_speedtest_id;
+	MycelPeerId speedtest_peer;
+	uint64_t speedtest_deadline_ms;
 } MycelDaemonLoop, * MycelDaemonLoopPtr;
 
 #define MYCEL_IPC_CLIENT_STRUCT_SIZE sizeof(MycelIpcClient)
@@ -126,6 +132,9 @@ void mycelDaemonLoopStop(MycelDaemonLoopPtr loop);
 /// Extracts the 8-byte application port header, mirrors/injects local traffic into the TAP device,
 /// and forwards the payload only to the IPC client that has bound dst_port.
 void mycelDaemonLoopOnLocalData(void* user_ctx, const MycelIncomingMsg* msg);
+
+/// Node callback invoked when a DIAG_SPEEDTEST_RESULT frame arrives; forwards it to the awaiting IPC client.
+void mycelDaemonLoopOnDiagResult(void* user_ctx, const MycelPeerId* peer_id, const MycelDiagResult* result);
 
 #pragma endregion
 

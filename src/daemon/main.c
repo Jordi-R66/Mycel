@@ -598,6 +598,7 @@ int main(int argc, char** argv) {
 			node_cfg.local_caps = (uint32_t)(MYCEL_CAP_RELAY | MYCEL_CAP_DHT);
 			node_cfg.callbacks.on_local_data = mycelDaemonLoopOnLocalData;
 			node_cfg.callbacks.user_ctx = &loop;
+			node_cfg.callbacks.on_diag_result = mycelDaemonLoopOnDiagResult;
 
 			ok = (mycelNodeInit(&node, &identity, &node_cfg, now_ms) == MYCEL_NODE_OK);
 			node_ready = ok;

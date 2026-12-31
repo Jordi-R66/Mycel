@@ -11,45 +11,51 @@
 
 #pragma region Constants Errors and Operations
 
+/// Framing constants and payload limits for the Unix domain socket IPC protocol.
 typedef enum mycel_ipc_const : uint32_t {
-	MYCEL_IPC_MAGIC = 0x4D,
-	MYCEL_IPC_VERSION = 1,
-	MYCEL_IPC_HEADER_SIZE = 8,
-	MYCEL_IPC_MAX_PAYLOAD_SIZE = 262144
+	MYCEL_IPC_MAGIC = 0x4D,             ///< Protocol magic byte ('M').
+	MYCEL_IPC_VERSION = 1,              ///< IPC wire format version.
+	MYCEL_IPC_HEADER_SIZE = 8,          ///< Fixed IPC frame header size in bytes.
+	MYCEL_IPC_MAX_PAYLOAD_SIZE = 262144 ///< Maximum allowed IPC payload size in bytes (256 KiB).
 } MycelIpcConst;
 
+/// Error codes returned by IPC header and payload codecs.
 typedef enum mycel_ipc_err : int8_t {
-	MYCEL_IPC_OK = 0,
-	MYCEL_IPC_ERR_NULL = -1,
-	MYCEL_IPC_ERR_WIRE = -2,
-	MYCEL_IPC_ERR_MAGIC = -3,
-	MYCEL_IPC_ERR_VERSION = -4,
-	MYCEL_IPC_ERR_OP = -5,
-	MYCEL_IPC_ERR_PAYLOAD_LEN = -6
+	MYCEL_IPC_OK = 0,               ///< Codec operation succeeded.
+	MYCEL_IPC_ERR_NULL = -1,        ///< Required pointer argument was nullptr.
+	MYCEL_IPC_ERR_WIRE = -2,        ///< Wire reader/writer encoding or bounds failure.
+	MYCEL_IPC_ERR_MAGIC = -3,       ///< Invalid IPC magic byte.
+	MYCEL_IPC_ERR_VERSION = -4,     ///< Unsupported IPC protocol version.
+	MYCEL_IPC_ERR_OP = -5,          ///< Unknown or out-of-range IPC opcode.
+	MYCEL_IPC_ERR_PAYLOAD_LEN = -6  ///< Payload length exceeds limits or leaves trailing bytes.
 } MycelIpcErr;
 
+/// IPC operation codes exchanged between libmycel-client and myceld.
 typedef enum mycel_ipc_op : uint8_t {
-	MYCEL_IPC_OP_HELLO_REQ = 0x01,
-	MYCEL_IPC_OP_HELLO_RESP = 0x02,
-	MYCEL_IPC_OP_STATUS_REQ = 0x03,
-	MYCEL_IPC_OP_STATUS_RESP = 0x04,
-	MYCEL_IPC_OP_PEERS_REQ = 0x05,
-	MYCEL_IPC_OP_PEERS_RESP = 0x06,
-	MYCEL_IPC_OP_SEND_REQ = 0x07,
-	MYCEL_IPC_OP_SEND_RESP = 0x08,
-	MYCEL_IPC_OP_INCOMING_EVENT = 0x09,
-	MYCEL_IPC_OP_BIND_REQ = 0x0A,
-	MYCEL_IPC_OP_BIND_RESP = 0x0B,
-	MYCEL_IPC_OP_UNBIND_REQ = 0x0C,
-	MYCEL_IPC_OP_UNBIND_RESP = 0x0D
+	MYCEL_IPC_OP_HELLO_REQ = 0x01,      ///< Client IPC handshake request.
+	MYCEL_IPC_OP_HELLO_RESP = 0x02,     ///< Daemon IPC handshake response.
+	MYCEL_IPC_OP_STATUS_REQ = 0x03,     ///< Request node status snapshot.
+	MYCEL_IPC_OP_STATUS_RESP = 0x04,    ///< Node status snapshot response.
+	MYCEL_IPC_OP_PEERS_REQ = 0x05,      ///< Request list of established peers.
+	MYCEL_IPC_OP_PEERS_RESP = 0x06,     ///< Peer list response.
+	MYCEL_IPC_OP_SEND_REQ = 0x07,       ///< Send E2E payload to peer_id on dst_port.
+	MYCEL_IPC_OP_SEND_RESP = 0x08,      ///< Send operation status response.
+	MYCEL_IPC_OP_INCOMING_EVENT = 0x09, ///< Asynchronous incoming payload routed to a bound port.
+	MYCEL_IPC_OP_BIND_REQ = 0x0A,       ///< Exclusively bind a local application port.
+	MYCEL_IPC_OP_BIND_RESP = 0x0B,      ///< Port bind status response.
+	MYCEL_IPC_OP_UNBIND_REQ = 0x0C,     ///< Release a previously bound local application port.
+	MYCEL_IPC_OP_UNBIND_RESP = 0x0D,    ///< Port unbind status response.
+	MYCEL_IPC_OP_SPEEDTEST_REQ = 0x0E,  ///< Trigger an on-demand diagnostic speedtest against peer_id.
+	MYCEL_IPC_OP_SPEEDTEST_RESP = 0x0F  ///< Diagnostic speedtest metrics or error response.
 } MycelIpcOp;
 
+/// Fixed 8-byte header preceding every IPC message.
 typedef struct mycel_ipc_header {
-	uint8_t magic;
-	uint8_t version;
-	MycelIpcOp op;
-	int8_t status;
-	uint32_t payload_len;
+	uint8_t magic;        ///< Must equal MYCEL_IPC_MAGIC.
+	uint8_t version;      ///< Must equal MYCEL_IPC_VERSION.
+	MycelIpcOp op;        ///< IPC operation code.
+	int8_t status;        ///< Mapped MycelErr status code (responses/events).
+	uint32_t payload_len; ///< Payload byte length following this header.
 } MycelIpcHeader, * MycelIpcHeaderPtr;
 
 #pragma endregion
@@ -133,6 +139,38 @@ MycelIpcErr mycelIpcEncodePortReq(MycelWireWriterPtr w, uint32_t port);
 /// Deserializes a 4-byte application port request payload into out_port.
 /// Fails with MYCEL_IPC_ERR_PAYLOAD_LEN if trailing bytes remain in the reader.
 MycelIpcErr mycelIpcDecodePortReq(MycelWireReaderPtr r, uint32_t* out_port);
+
+/// Serializes a SPEEDTEST_REQ payload: dest_id (32B) | duration_ms (4B) | max_bytes (8B).
+/// Returns MYCEL_IPC_OK on success or MYCEL_IPC_ERR_WIRE if the writer lacks space.
+MycelIpcErr mycelIpcEncodeSpeedtestReq(
+	MycelWireWriterPtr w,
+	const MycelPublicPeerId* dest_id,
+	uint32_t duration_ms,
+	uint64_t max_bytes
+);
+
+/// Deserializes a SPEEDTEST_REQ payload into out_dest_id, out_duration_ms, and out_max_bytes.
+/// Fails with MYCEL_IPC_ERR_PAYLOAD_LEN if trailing bytes remain in the reader.
+MycelIpcErr mycelIpcDecodeSpeedtestReq(
+	MycelWireReaderPtr r,
+	MycelPublicPeerIdPtr out_dest_id,
+	uint32_t* out_duration_ms,
+	uint64_t* out_max_bytes
+);
+
+/// Serializes a MycelSpeedtestResult payload (43 bytes) into the wire writer.
+/// Returns MYCEL_IPC_OK on success or MYCEL_IPC_ERR_WIRE if the writer lacks space.
+MycelIpcErr mycelIpcEncodeSpeedtestResp(
+	MycelWireWriterPtr w,
+	const MycelSpeedtestResult* result
+);
+
+/// Deserializes a 43-byte MycelSpeedtestResult payload from the wire reader.
+/// Zeroes out_result on failure.
+MycelIpcErr mycelIpcDecodeSpeedtestResp(
+	MycelWireReaderPtr r,
+	MycelSpeedtestResultPtr out_result
+);
 
 #pragma endregion
 

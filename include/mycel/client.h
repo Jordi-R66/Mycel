@@ -17,8 +17,8 @@ extern "C" {
 #define MYCEL_API
 #endif
 
-#define MYCEL_DEFAULT_SOCKET_PATH "/run/mycel/myceld.sock"
-#define MYCEL_CLIENT_MAX_PAYLOAD_SIZE 16384
+#define MYCEL_DEFAULT_SOCKET_PATH "/run/mycel/myceld.sock" ///< Default system-wide myceld IPC socket path.
+#define MYCEL_CLIENT_MAX_PAYLOAD_SIZE 16384                ///< Maximum application payload size accepted by mycelClientSend.
 
 #pragma endregion
 
@@ -67,6 +67,16 @@ extern "C" {
 	/// Waits up to timeout_ms (< 0 for infinite, 0 for non-blocking) for the next incoming message
 	/// destined to one of this client's bound ports. The payload pointer remains valid until the next call.
 	MYCEL_API MycelErr mycelClientRecv(MycelClientPtr client, MycelIncomingMsgPtr out_msg, int32_t timeout_ms);
+
+	/// Requests an on-demand diagnostic speedtest against peer_id and blocks until the daemon returns
+	/// the result or a timeout/policy error occurs.
+	MYCEL_API MycelErr mycelClientSpeedtest(
+		MycelClientPtr client,
+		const MycelPublicPeerId* peer_id,
+		uint32_t duration_ms,
+		uint64_t max_bytes,
+		MycelSpeedtestResultPtr out_result
+	);
 
 #pragma endregion
 

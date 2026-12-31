@@ -4,5 +4,18 @@
 			"path": "."
 		}
 	],
-	"settings": {}
+	"settings": {
+		"C_Cpp.default.compilerPath": "/usr/bin/gcc",
+		"C_Cpp.default.cStandard": "gnu23",
+		"C_Cpp.default.intelliSenseMode": "linux-gcc-x64",
+		"C_Cpp.default.includePath": [
+			"${workspaceFolder}/include",
+			"${workspaceFolder}/src"
+		],
+		"C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+		"cmake.configureArgs": [
+			"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+			"-DBUILD_TESTING=ON"
+		]
+	}
 }

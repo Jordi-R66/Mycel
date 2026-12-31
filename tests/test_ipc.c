@@ -77,7 +77,7 @@ static void testIpcHeaderValidationErrors(void** state) {
 	assert_int_equal((int)mycelIpcHeaderEncode(&w, &hdr), (int)MYCEL_IPC_ERR_VERSION);
 
 	hdr.version = (uint8_t)MYCEL_IPC_VERSION;
-	hdr.op = (MycelIpcOp)0x0EU;
+	hdr.op = (MycelIpcOp)0x10U;
 	assert_int_equal((int)mycelIpcHeaderEncode(&w, &hdr), (int)MYCEL_IPC_ERR_OP);
 
 	hdr.op = MYCEL_IPC_OP_HELLO_REQ;

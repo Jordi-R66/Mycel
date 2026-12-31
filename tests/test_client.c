@@ -139,15 +139,37 @@ static bool mockHandleRpcStandard(int conn_fd, const MycelIpcHeader* req_hdr, co
 			(mycelIpcEncodePeerList(&w, peers, 2U) == MYCEL_IPC_OK)) {
 			output = mockSendFrame(conn_fd, MYCEL_IPC_OP_PEERS_RESP, MYCEL_OK, peers_buf, mycelWireWriterLen(&w));
 		}
+	} else if (req_hdr->op == MYCEL_IPC_OP_BIND_REQ) {
+		MycelWireReader r = { 0 };
+		uint32_t port = 0U;
+
+		if ((mycelWireReaderInit(&r, req_payload, (size_t)req_hdr->payload_len) == MYCEL_WIRE_OK) &&
+			(mycelIpcDecodePortReq(&r, &port) == MYCEL_IPC_OK)) {
+			const MycelErr bind_status = (port == 9999U) ? MYCEL_ERR_DENIED : MYCEL_OK;
+			output = mockSendFrame(conn_fd, MYCEL_IPC_OP_BIND_RESP, bind_status, nullptr, 0U);
+		}
+	} else if (req_hdr->op == MYCEL_IPC_OP_UNBIND_REQ) {
+		MycelWireReader r = { 0 };
+		uint32_t port = 0U;
+
+		if ((mycelWireReaderInit(&r, req_payload, (size_t)req_hdr->payload_len) == MYCEL_WIRE_OK) &&
+			(mycelIpcDecodePortReq(&r, &port) == MYCEL_IPC_OK)) {
+			output = mockSendFrame(conn_fd, MYCEL_IPC_OP_UNBIND_RESP, MYCEL_OK, nullptr, 0U);
+		}
 	} else if (req_hdr->op == MYCEL_IPC_OP_SEND_REQ) {
 		MycelWireReader r = { 0 };
 		MycelPublicPeerId dest_id = { 0 };
+		uint32_t src_port = 0U;
+		uint32_t dst_port = 0U;
 		const uint8_t* msg_slice = nullptr;
 		size_t msg_len = 0U;
 
 		if ((mycelWireReaderInit(&r, req_payload, (size_t)req_hdr->payload_len) == MYCEL_WIRE_OK) &&
-			(mycelIpcDecodeSendReq(&r, &dest_id, &msg_slice, &msg_len) == MYCEL_IPC_OK)) {
-			const MycelErr send_status = (dest_id.bytes[0] == 0xAAU) ? MYCEL_OK : MYCEL_ERR_PEER_NOT_FOUND;
+			(mycelIpcDecodeSendReq(&r, &dest_id, &src_port, &dst_port, &msg_slice, &msg_len) == MYCEL_IPC_OK)) {
+			MycelErr send_status = MYCEL_ERR_INVALID_ARG;
+			if (dst_port != (uint32_t)MYCEL_PORT_NONE) {
+				send_status = (dest_id.bytes[0] == 0xAAU) ? MYCEL_OK : MYCEL_ERR_PEER_NOT_FOUND;
+			}
 			output = mockSendFrame(conn_fd, MYCEL_IPC_OP_SEND_RESP, send_status, nullptr, 0U);
 		}
 	}
@@ -169,7 +191,7 @@ static bool mockHandleInterleavedEvents(int conn_fd, const MycelIpcHeader* req_h
 		memset(sender.bytes, 0x55U, sizeof(sender.bytes));
 
 		if ((mycelWireWriterInit(&ev_w, ev_buf, sizeof(ev_buf)) == MYCEL_WIRE_OK) &&
-			(mycelIpcEncodeIncomingEvent(&ev_w, &sender, 1798760580123ULL, ev_data, sizeof(ev_data)) == MYCEL_IPC_OK)) {
+			(mycelIpcEncodeIncomingEvent(&ev_w, &sender, 1000U, 4200U, 1798760580123ULL, ev_data, sizeof(ev_data)) == MYCEL_IPC_OK)) {
 			output = mockSendFrame(conn_fd, MYCEL_IPC_OP_INCOMING_EVENT, MYCEL_OK, ev_buf, mycelWireWriterLen(&ev_w));
 		}
 
@@ -198,7 +220,7 @@ static bool mockHandleInterleavedEvents(int conn_fd, const MycelIpcHeader* req_h
 
 			memset(sender.bytes, 0x66U, sizeof(sender.bytes));
 			output = (mycelWireWriterInit(&ev_w, ev_buf, sizeof(ev_buf)) == MYCEL_WIRE_OK) &&
-				(mycelIpcEncodeIncomingEvent(&ev_w, &sender, 1798760580456ULL, ev_data, sizeof(ev_data)) == MYCEL_IPC_OK) &&
+				(mycelIpcEncodeIncomingEvent(&ev_w, &sender, 2000U, 4200U, 1798760580456ULL, ev_data, sizeof(ev_data)) == MYCEL_IPC_OK) &&
 				mockSendFrame(conn_fd, MYCEL_IPC_OP_INCOMING_EVENT, MYCEL_OK, ev_buf, mycelWireWriterLen(&ev_w));
 		}
 	}
@@ -330,7 +352,7 @@ static void testClientApiAndInvalidArgs(void** state) {
 	size_t count = 0U;
 	const uint8_t payload[4] = { 1U, 2U, 3U, 4U };
 
-	assert_int_equal((uintmax_t)mycelApiVersion(), (uintmax_t)0x000100U);
+	assert_int_equal((uintmax_t)mycelApiVersion(), (uintmax_t)0x000200U);
 	assert_string_equal(mycelErrStr(MYCEL_OK), "Success");
 	assert_string_equal(mycelErrStr(MYCEL_ERR_PEER_NOT_FOUND), "Peer not found");
 	assert_string_equal(mycelErrStr((MycelErr)-99), "Unknown error");
@@ -347,7 +369,9 @@ static void testClientApiAndInvalidArgs(void** state) {
 
 	assert_int_equal((int)mycelClientGetStatus(nullptr, &status), (int)MYCEL_ERR_INVALID_ARG);
 	assert_int_equal((int)mycelClientListPeers(nullptr, peers, 2U, &count), (int)MYCEL_ERR_INVALID_ARG);
-	assert_int_equal((int)mycelClientSend(nullptr, &dest, payload, sizeof(payload)), (int)MYCEL_ERR_INVALID_ARG);
+	assert_int_equal((int)mycelClientBind(nullptr, 4200U), (int)MYCEL_ERR_INVALID_ARG);
+	assert_int_equal((int)mycelClientUnbind(nullptr, 4200U), (int)MYCEL_ERR_INVALID_ARG);
+	assert_int_equal((int)mycelClientSend(nullptr, &dest, 0U, 4200U, payload, sizeof(payload)), (int)MYCEL_ERR_INVALID_ARG);
 	assert_int_equal((int)mycelClientRecv(nullptr, &msg, 0), (int)MYCEL_ERR_INVALID_ARG);
 }
 
@@ -404,12 +428,22 @@ static void testClientRpcStatusPeersAndSend(void** state) {
 	assert_int_equal((int)peers[1].transport, (int)MYCEL_TRANSPORT_ETHERNET_L2);
 	assert_string_equal(peers[1].endpoint, "eth0://02:00:00:00:00:02");
 
+	assert_int_equal((int)mycelClientBind(client, (uint32_t)MYCEL_PORT_NONE), (int)MYCEL_ERR_INVALID_ARG);
+	assert_int_equal((int)mycelClientBind(client, 4200U), (int)MYCEL_OK);
+	assert_int_equal((int)mycelClientBind(client, 9999U), (int)MYCEL_ERR_DENIED);
+	assert_int_equal((int)mycelClientUnbind(client, (uint32_t)MYCEL_PORT_NONE), (int)MYCEL_ERR_INVALID_ARG);
+	assert_int_equal((int)mycelClientUnbind(client, 4200U), (int)MYCEL_OK);
+
 	assert_int_equal(
-		(int)mycelClientSend(client, &known_dest, payload, (size_t)MYCEL_CLIENT_MAX_PAYLOAD_SIZE + 1U),
+		(int)mycelClientSend(client, &known_dest, 1000U, (uint32_t)MYCEL_PORT_NONE, payload, sizeof(payload)),
+		(int)MYCEL_ERR_INVALID_ARG
+	);
+	assert_int_equal(
+		(int)mycelClientSend(client, &known_dest, 1000U, 4200U, payload, (size_t)MYCEL_CLIENT_MAX_PAYLOAD_SIZE + 1U),
 		(int)MYCEL_ERR_MSG_TOO_LARGE
 	);
-	assert_int_equal((int)mycelClientSend(client, &known_dest, payload, sizeof(payload)), (int)MYCEL_OK);
-	assert_int_equal((int)mycelClientSend(client, &unknown_dest, payload, sizeof(payload)), (int)MYCEL_ERR_PEER_NOT_FOUND);
+	assert_int_equal((int)mycelClientSend(client, &known_dest, 1000U, 4200U, payload, sizeof(payload)), (int)MYCEL_OK);
+	assert_int_equal((int)mycelClientSend(client, &unknown_dest, 1000U, 4200U, payload, sizeof(payload)), (int)MYCEL_ERR_PEER_NOT_FOUND);
 
 	mycelClientDisconnect(client);
 	mockDaemonStop(&daemon);
@@ -440,13 +474,17 @@ static void testClientRecvTimeoutAndInterleavedEvents(void** state) {
 
 	assert_int_equal((int)mycelClientRecv(client, &msg, 0), (int)MYCEL_OK);
 	assert_memory_equal(msg.sender_id.bytes, expected_sender_1, sizeof(expected_sender_1));
+	assert_int_equal((uintmax_t)msg.src_port, (uintmax_t)1000U);
+	assert_int_equal((uintmax_t)msg.dst_port, (uintmax_t)4200U);
 	assert_int_equal((uintmax_t)msg.timestamp_ms, (uintmax_t)1798760580123ULL);
 	assert_int_equal((uintmax_t)msg.payload_len, (uintmax_t)10U);
 	assert_memory_equal(msg.payload, "queued-msg", 10U);
 
-	assert_int_equal((int)mycelClientSend(client, &dest, req_data, sizeof(req_data)), (int)MYCEL_OK);
+	assert_int_equal((int)mycelClientSend(client, &dest, 1000U, 4200U, req_data, sizeof(req_data)), (int)MYCEL_OK);
 	assert_int_equal((int)mycelClientRecv(client, &msg, 500), (int)MYCEL_OK);
 	assert_memory_equal(msg.sender_id.bytes, expected_sender_2, sizeof(expected_sender_2));
+	assert_int_equal((uintmax_t)msg.src_port, (uintmax_t)2000U);
+	assert_int_equal((uintmax_t)msg.dst_port, (uintmax_t)4200U);
 	assert_int_equal((uintmax_t)msg.timestamp_ms, (uintmax_t)1798760580456ULL);
 	assert_int_equal((uintmax_t)msg.payload_len, (uintmax_t)10U);
 	assert_memory_equal(msg.payload, "direct-msg", 10U);

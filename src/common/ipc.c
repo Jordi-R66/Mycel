@@ -13,7 +13,7 @@ static inline bool mycelIpcVersionIsValid(uint8_t version) {
 
 static inline bool mycelIpcOpIsValid(uint8_t raw_op) {
 	bool output = (raw_op >= (uint8_t)MYCEL_IPC_OP_HELLO_REQ) &&
-		(raw_op <= (uint8_t)MYCEL_IPC_OP_INCOMING_EVENT);
+		(raw_op <= (uint8_t)MYCEL_IPC_OP_UNBIND_RESP);
 
 	return output;
 }
@@ -323,16 +323,24 @@ MycelIpcErr mycelIpcDecodePeerList(MycelWireReaderPtr r, MycelPeerInfoPtr out_pe
 	return output;
 }
 
-MycelIpcErr mycelIpcEncodeSendReq(MycelWireWriterPtr w, const MycelPublicPeerId* dest_id, const uint8_t* payload, size_t payload_len) {
+MycelIpcErr mycelIpcEncodeSendReq(
+	MycelWireWriterPtr w,
+	const MycelPublicPeerId* dest_id,
+	uint32_t src_port,
+	uint32_t dst_port,
+	const uint8_t* payload,
+	size_t payload_len
+) {
 	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
 	const bool has_valid_payload_ptr = (payload_len == 0U) || (payload != nullptr);
 
 	if ((w != nullptr) && (dest_id != nullptr) && has_valid_payload_ptr) {
-		const size_t max_payload = (size_t)MYCEL_IPC_MAX_PAYLOAD_SIZE - (size_t)MYCEL_PUBLIC_PEER_ID_SIZE;
+		const size_t overhead = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + (sizeof(uint32_t) * 2U);
+		const size_t max_payload = (size_t)MYCEL_IPC_MAX_PAYLOAD_SIZE - overhead;
 		output = (payload_len <= max_payload) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_PAYLOAD_LEN;
 
 		if (output == MYCEL_IPC_OK) {
-			const size_t total_size = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + payload_len;
+			const size_t total_size = overhead + payload_len;
 			const size_t avail = (w->cap >= w->offset) ? (w->cap - w->offset) : 0U;
 			output = (avail >= total_size) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
 		}
@@ -340,6 +348,12 @@ MycelIpcErr mycelIpcEncodeSendReq(MycelWireWriterPtr w, const MycelPublicPeerId*
 		if (output == MYCEL_IPC_OK) {
 			MycelWireErr w_err = mycelWireWriteBytes(w, dest_id->bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
 
+			if (w_err == MYCEL_WIRE_OK) {
+				w_err = mycelWireWriteU32(w, src_port);
+			}
+			if (w_err == MYCEL_WIRE_OK) {
+				w_err = mycelWireWriteU32(w, dst_port);
+			}
 			if ((w_err == MYCEL_WIRE_OK) && (payload_len > 0U)) {
 				w_err = mycelWireWriteBytes(w, payload, payload_len);
 			}
@@ -351,9 +365,22 @@ MycelIpcErr mycelIpcEncodeSendReq(MycelWireWriterPtr w, const MycelPublicPeerId*
 	return output;
 }
 
-MycelIpcErr mycelIpcDecodeSendReq(MycelWireReaderPtr r, MycelPublicPeerIdPtr out_dest_id, const uint8_t** out_payload, size_t* out_payload_len) {
+MycelIpcErr mycelIpcDecodeSendReq(
+	MycelWireReaderPtr r,
+	MycelPublicPeerIdPtr out_dest_id,
+	uint32_t* out_src_port,
+	uint32_t* out_dst_port,
+	const uint8_t** out_payload,
+	size_t* out_payload_len
+) {
 	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
 
+	if (out_src_port != nullptr) {
+		*out_src_port = 0U;
+	}
+	if (out_dst_port != nullptr) {
+		*out_dst_port = 0U;
+	}
 	if (out_payload != nullptr) {
 		*out_payload = nullptr;
 	}
@@ -361,13 +388,22 @@ MycelIpcErr mycelIpcDecodeSendReq(MycelWireReaderPtr r, MycelPublicPeerIdPtr out
 		*out_payload_len = 0U;
 	}
 
-	if ((r != nullptr) && (out_dest_id != nullptr) && (out_payload != nullptr) && (out_payload_len != nullptr)) {
+	if ((r != nullptr) && (out_dest_id != nullptr) && (out_src_port != nullptr) && (out_dst_port != nullptr) && (out_payload != nullptr) && (out_payload_len != nullptr)) {
 		memset(out_dest_id, 0, sizeof(*out_dest_id));
 		output = (mycelWireReadBytes(r, out_dest_id->bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
 
 		if (output == MYCEL_IPC_OK) {
+			output = (mycelWireReadU32(r, out_src_port) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+		}
+
+		if (output == MYCEL_IPC_OK) {
+			output = (mycelWireReadU32(r, out_dst_port) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+		}
+
+		if (output == MYCEL_IPC_OK) {
+			const size_t overhead = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + (sizeof(uint32_t) * 2U);
 			const size_t rem = mycelWireReaderRemaining(r);
-			const size_t max_payload = (size_t)MYCEL_IPC_MAX_PAYLOAD_SIZE - (size_t)MYCEL_PUBLIC_PEER_ID_SIZE;
+			const size_t max_payload = (size_t)MYCEL_IPC_MAX_PAYLOAD_SIZE - overhead;
 
 			output = (rem <= max_payload) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_PAYLOAD_LEN;
 
@@ -382,6 +418,8 @@ MycelIpcErr mycelIpcDecodeSendReq(MycelWireReaderPtr r, MycelPublicPeerIdPtr out
 
 		if (output != MYCEL_IPC_OK) {
 			memset(out_dest_id, 0, sizeof(*out_dest_id));
+			*out_src_port = 0U;
+			*out_dst_port = 0U;
 			*out_payload = nullptr;
 			*out_payload_len = 0U;
 		}
@@ -390,12 +428,20 @@ MycelIpcErr mycelIpcDecodeSendReq(MycelWireReaderPtr r, MycelPublicPeerIdPtr out
 	return output;
 }
 
-MycelIpcErr mycelIpcEncodeIncomingEvent(MycelWireWriterPtr w, const MycelPublicPeerId* sender_id, uint64_t timestamp_ms, const uint8_t* payload, size_t payload_len) {
+MycelIpcErr mycelIpcEncodeIncomingEvent(
+	MycelWireWriterPtr w,
+	const MycelPublicPeerId* sender_id,
+	uint32_t src_port,
+	uint32_t dst_port,
+	uint64_t timestamp_ms,
+	const uint8_t* payload,
+	size_t payload_len
+) {
 	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
 	const bool has_valid_payload_ptr = (payload_len == 0U) || (payload != nullptr);
 
 	if ((w != nullptr) && (sender_id != nullptr) && has_valid_payload_ptr) {
-		const size_t overhead = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + sizeof(uint64_t);
+		const size_t overhead = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + (sizeof(uint32_t) * 2U) + sizeof(uint64_t);
 		const size_t max_payload = (size_t)MYCEL_IPC_MAX_PAYLOAD_SIZE - overhead;
 		output = (payload_len <= max_payload) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_PAYLOAD_LEN;
 
@@ -408,6 +454,12 @@ MycelIpcErr mycelIpcEncodeIncomingEvent(MycelWireWriterPtr w, const MycelPublicP
 		if (output == MYCEL_IPC_OK) {
 			MycelWireErr w_err = mycelWireWriteBytes(w, sender_id->bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
 
+			if (w_err == MYCEL_WIRE_OK) {
+				w_err = mycelWireWriteU32(w, src_port);
+			}
+			if (w_err == MYCEL_WIRE_OK) {
+				w_err = mycelWireWriteU32(w, dst_port);
+			}
 			if (w_err == MYCEL_WIRE_OK) {
 				w_err = mycelWireWriteU64(w, timestamp_ms);
 			}
@@ -422,9 +474,23 @@ MycelIpcErr mycelIpcEncodeIncomingEvent(MycelWireWriterPtr w, const MycelPublicP
 	return output;
 }
 
-MycelIpcErr mycelIpcDecodeIncomingEvent(MycelWireReaderPtr r, MycelPublicPeerIdPtr out_sender_id, uint64_t* out_timestamp_ms, const uint8_t** out_payload, size_t* out_payload_len) {
+MycelIpcErr mycelIpcDecodeIncomingEvent(
+	MycelWireReaderPtr r,
+	MycelPublicPeerIdPtr out_sender_id,
+	uint32_t* out_src_port,
+	uint32_t* out_dst_port,
+	uint64_t* out_timestamp_ms,
+	const uint8_t** out_payload,
+	size_t* out_payload_len
+) {
 	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
 
+	if (out_src_port != nullptr) {
+		*out_src_port = 0U;
+	}
+	if (out_dst_port != nullptr) {
+		*out_dst_port = 0U;
+	}
 	if (out_timestamp_ms != nullptr) {
 		*out_timestamp_ms = 0ULL;
 	}
@@ -435,16 +501,24 @@ MycelIpcErr mycelIpcDecodeIncomingEvent(MycelWireReaderPtr r, MycelPublicPeerIdP
 		*out_payload_len = 0U;
 	}
 
-	if ((r != nullptr) && (out_sender_id != nullptr) && (out_timestamp_ms != nullptr) && (out_payload != nullptr) && (out_payload_len != nullptr)) {
+	if ((r != nullptr) && (out_sender_id != nullptr) && (out_src_port != nullptr) && (out_dst_port != nullptr) && (out_timestamp_ms != nullptr) && (out_payload != nullptr) && (out_payload_len != nullptr)) {
 		memset(out_sender_id, 0, sizeof(*out_sender_id));
 		output = (mycelWireReadBytes(r, out_sender_id->bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+
+		if (output == MYCEL_IPC_OK) {
+			output = (mycelWireReadU32(r, out_src_port) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+		}
+
+		if (output == MYCEL_IPC_OK) {
+			output = (mycelWireReadU32(r, out_dst_port) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+		}
 
 		if (output == MYCEL_IPC_OK) {
 			output = (mycelWireReadU64(r, out_timestamp_ms) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
 		}
 
 		if (output == MYCEL_IPC_OK) {
-			const size_t overhead = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + sizeof(uint64_t);
+			const size_t overhead = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + (sizeof(uint32_t) * 2U) + sizeof(uint64_t);
 			const size_t rem = mycelWireReaderRemaining(r);
 			const size_t max_payload = (size_t)MYCEL_IPC_MAX_PAYLOAD_SIZE - overhead;
 
@@ -462,9 +536,46 @@ MycelIpcErr mycelIpcDecodeIncomingEvent(MycelWireReaderPtr r, MycelPublicPeerIdP
 
 		if (output != MYCEL_IPC_OK) {
 			memset(out_sender_id, 0, sizeof(*out_sender_id));
+
+			*out_src_port = 0U;
+			*out_dst_port = 0U;
 			*out_timestamp_ms = 0ULL;
 			*out_payload = nullptr;
 			*out_payload_len = 0U;
+		}
+	}
+
+	return output;
+}
+
+MycelIpcErr mycelIpcEncodePortReq(MycelWireWriterPtr w, uint32_t port) {
+	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
+
+	if (w != nullptr) {
+		const size_t avail = (w->cap >= w->offset) ? (w->cap - w->offset) : 0U;
+		output = (avail >= sizeof(uint32_t)) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+
+		if (output == MYCEL_IPC_OK) {
+			output = (mycelWireWriteU32(w, port) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+		}
+	}
+
+	return output;
+}
+
+MycelIpcErr mycelIpcDecodePortReq(MycelWireReaderPtr r, uint32_t* out_port) {
+	MycelIpcErr output = MYCEL_IPC_ERR_NULL;
+
+	if (out_port != nullptr) {
+		*out_port = 0U;
+	}
+
+	if ((r != nullptr) && (out_port != nullptr)) {
+		output = (mycelWireReadU32(r, out_port) == MYCEL_WIRE_OK) ? MYCEL_IPC_OK : MYCEL_IPC_ERR_WIRE;
+
+		if ((output == MYCEL_IPC_OK) && (mycelWireReaderRemaining(r) != 0U)) {
+			*out_port = 0U;
+			output = MYCEL_IPC_ERR_PAYLOAD_LEN;
 		}
 	}
 

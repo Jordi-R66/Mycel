@@ -77,7 +77,7 @@ static void testIpcHeaderValidationErrors(void** state) {
 	assert_int_equal((int)mycelIpcHeaderEncode(&w, &hdr), (int)MYCEL_IPC_ERR_VERSION);
 
 	hdr.version = (uint8_t)MYCEL_IPC_VERSION;
-	hdr.op = (MycelIpcOp)0x0AU;
+	hdr.op = (MycelIpcOp)0x0EU;
 	assert_int_equal((int)mycelIpcHeaderEncode(&w, &hdr), (int)MYCEL_IPC_ERR_OP);
 
 	hdr.op = MYCEL_IPC_OP_HELLO_REQ;
@@ -100,6 +100,89 @@ static void testIpcHeaderValidationErrors(void** state) {
 	wire_buf[2] = (uint8_t)MYCEL_IPC_OP_HELLO_REQ;
 	assert_int_equal((int)mycelWireReaderInit(&r, wire_buf, 7U), (int)MYCEL_WIRE_OK);
 	assert_int_equal((int)mycelIpcHeaderDecode(&r, &out_hdr), (int)MYCEL_IPC_ERR_WIRE);
+}
+
+static void testIpcSendReqAndIncomingEventZeroCopy(void** state) {
+	(void)state;
+
+	uint8_t buf[128] = { 0 };
+	const uint8_t msg[6] = { 'p', 'a', 'c', 'k', 'e', 't' };
+	MycelWireWriter w;
+	MycelWireReader r;
+	MycelPublicPeerId tx_id = { 0 };
+	MycelPublicPeerId rx_id = { 0 };
+	uint32_t rx_src_port = 0U;
+	uint32_t rx_dst_port = 0U;
+	const uint8_t* rx_payload = nullptr;
+	size_t rx_payload_len = 0U;
+	uint64_t rx_ts = 0ULL;
+
+	memset(tx_id.bytes, 0x7AU, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
+
+	assert_int_equal((int)mycelWireWriterInit(&w, buf, sizeof(buf)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcEncodeSendReq(&w, &tx_id, 1024U, 80800U, msg, sizeof(msg)), (int)MYCEL_IPC_OK);
+	assert_int_equal((uintmax_t)mycelWireWriterLen(&w), (uintmax_t)46U);
+
+	assert_int_equal((int)mycelWireReaderInit(&r, buf, mycelWireWriterLen(&w)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcDecodeSendReq(&r, &rx_id, &rx_src_port, &rx_dst_port, &rx_payload, &rx_payload_len), (int)MYCEL_IPC_OK);
+	assert_memory_equal(rx_id.bytes, tx_id.bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
+	assert_int_equal((uintmax_t)rx_src_port, (uintmax_t)1024U);
+	assert_int_equal((uintmax_t)rx_dst_port, (uintmax_t)80800U);
+	assert_int_equal((uintmax_t)rx_payload_len, (uintmax_t)sizeof(msg));
+	assert_ptr_equal(rx_payload, &buf[40]);
+	assert_memory_equal(rx_payload, msg, sizeof(msg));
+
+	assert_int_equal((int)mycelWireWriterInit(&w, buf, sizeof(buf)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcEncodeIncomingEvent(&w, &tx_id, 1024U, 80800U, 1798760580999ULL, msg, sizeof(msg)), (int)MYCEL_IPC_OK);
+	assert_int_equal((uintmax_t)mycelWireWriterLen(&w), (uintmax_t)54U);
+
+	assert_int_equal((int)mycelWireReaderInit(&r, buf, mycelWireWriterLen(&w)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcDecodeIncomingEvent(&r, &rx_id, &rx_src_port, &rx_dst_port, &rx_ts, &rx_payload, &rx_payload_len), (int)MYCEL_IPC_OK);
+	assert_memory_equal(rx_id.bytes, tx_id.bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
+	assert_int_equal((uintmax_t)rx_src_port, (uintmax_t)1024U);
+	assert_int_equal((uintmax_t)rx_dst_port, (uintmax_t)80800U);
+	assert_int_equal((uintmax_t)rx_ts, (uintmax_t)1798760580999ULL);
+	assert_int_equal((uintmax_t)rx_payload_len, (uintmax_t)sizeof(msg));
+	assert_ptr_equal(rx_payload, &buf[48]);
+	assert_memory_equal(rx_payload, msg, sizeof(msg));
+
+	assert_int_equal((int)mycelWireWriterInit(&w, buf, sizeof(buf)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcEncodeIncomingEvent(&w, &tx_id, 0U, 500U, 42ULL, nullptr, 0U), (int)MYCEL_IPC_OK);
+	assert_int_equal((int)mycelWireReaderInit(&r, buf, mycelWireWriterLen(&w)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcDecodeIncomingEvent(&r, &rx_id, &rx_src_port, &rx_dst_port, &rx_ts, &rx_payload, &rx_payload_len), (int)MYCEL_IPC_OK);
+	assert_null(rx_payload);
+	assert_int_equal((uintmax_t)rx_payload_len, (uintmax_t)0U);
+	assert_int_equal((uintmax_t)rx_src_port, (uintmax_t)0U);
+	assert_int_equal((uintmax_t)rx_dst_port, (uintmax_t)500U);
+	assert_int_equal((uintmax_t)rx_ts, (uintmax_t)42ULL);
+}
+
+static void testIpcPortReqRoundtripAndBounds(void** state) {
+	(void)state;
+
+	uint8_t small_buf[3] = { 0 };
+	uint8_t buf[8] = { 0 };
+	MycelWireWriter w;
+	MycelWireReader r;
+	uint32_t rx_port = 0U;
+
+	assert_int_equal((int)mycelIpcEncodePortReq(nullptr, 4200U), (int)MYCEL_IPC_ERR_NULL);
+	assert_int_equal((int)mycelIpcDecodePortReq(nullptr, &rx_port), (int)MYCEL_IPC_ERR_NULL);
+
+	assert_int_equal((int)mycelWireWriterInit(&w, small_buf, sizeof(small_buf)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcEncodePortReq(&w, 4200U), (int)MYCEL_IPC_ERR_WIRE);
+
+	assert_int_equal((int)mycelWireWriterInit(&w, buf, sizeof(buf)), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcEncodePortReq(&w, 0x00123456U), (int)MYCEL_IPC_OK);
+	assert_int_equal((uintmax_t)mycelWireWriterLen(&w), (uintmax_t)4U);
+
+	assert_int_equal((int)mycelWireReaderInit(&r, buf, 4U), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcDecodePortReq(&r, &rx_port), (int)MYCEL_IPC_OK);
+	assert_int_equal((uintmax_t)rx_port, (uintmax_t)0x00123456U);
+
+	assert_int_equal((int)mycelWireReaderInit(&r, buf, 5U), (int)MYCEL_WIRE_OK);
+	assert_int_equal((int)mycelIpcDecodePortReq(&r, &rx_port), (int)MYCEL_IPC_ERR_PAYLOAD_LEN);
+	assert_int_equal((uintmax_t)rx_port, (uintmax_t)0U);
 }
 
 static void testIpcNodeStatusRoundtrip(void** state) {
@@ -195,53 +278,6 @@ static void testIpcPeerListRoundtripAndBounds(void** state) {
 	assert_int_equal((int)mycelIpcEncodePeerList(&w, &bad_peer, 1U), (int)MYCEL_IPC_ERR_PAYLOAD_LEN);
 }
 
-static void testIpcSendReqAndIncomingEventZeroCopy(void** state) {
-	(void)state;
-
-	uint8_t buf[128] = { 0 };
-	const uint8_t msg[6] = { 'p', 'a', 'c', 'k', 'e', 't' };
-	MycelWireWriter w;
-	MycelWireReader r;
-	MycelPublicPeerId tx_id = { 0 };
-	MycelPublicPeerId rx_id = { 0 };
-	const uint8_t* rx_payload = nullptr;
-	size_t rx_payload_len = 0U;
-	uint64_t rx_ts = 0ULL;
-
-	memset(tx_id.bytes, 0x7AU, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
-
-	assert_int_equal((int)mycelWireWriterInit(&w, buf, sizeof(buf)), (int)MYCEL_WIRE_OK);
-	assert_int_equal((int)mycelIpcEncodeSendReq(&w, &tx_id, msg, sizeof(msg)), (int)MYCEL_IPC_OK);
-	assert_int_equal((uintmax_t)mycelWireWriterLen(&w), (uintmax_t)38U);
-
-	assert_int_equal((int)mycelWireReaderInit(&r, buf, mycelWireWriterLen(&w)), (int)MYCEL_WIRE_OK);
-	assert_int_equal((int)mycelIpcDecodeSendReq(&r, &rx_id, &rx_payload, &rx_payload_len), (int)MYCEL_IPC_OK);
-	assert_memory_equal(rx_id.bytes, tx_id.bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
-	assert_int_equal((uintmax_t)rx_payload_len, (uintmax_t)sizeof(msg));
-	assert_ptr_equal(rx_payload, &buf[32]);
-	assert_memory_equal(rx_payload, msg, sizeof(msg));
-
-	assert_int_equal((int)mycelWireWriterInit(&w, buf, sizeof(buf)), (int)MYCEL_WIRE_OK);
-	assert_int_equal((int)mycelIpcEncodeIncomingEvent(&w, &tx_id, 1798760580999ULL, msg, sizeof(msg)), (int)MYCEL_IPC_OK);
-	assert_int_equal((uintmax_t)mycelWireWriterLen(&w), (uintmax_t)46U);
-
-	assert_int_equal((int)mycelWireReaderInit(&r, buf, mycelWireWriterLen(&w)), (int)MYCEL_WIRE_OK);
-	assert_int_equal((int)mycelIpcDecodeIncomingEvent(&r, &rx_id, &rx_ts, &rx_payload, &rx_payload_len), (int)MYCEL_IPC_OK);
-	assert_memory_equal(rx_id.bytes, tx_id.bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
-	assert_int_equal((uintmax_t)rx_ts, (uintmax_t)1798760580999ULL);
-	assert_int_equal((uintmax_t)rx_payload_len, (uintmax_t)sizeof(msg));
-	assert_ptr_equal(rx_payload, &buf[40]);
-	assert_memory_equal(rx_payload, msg, sizeof(msg));
-
-	assert_int_equal((int)mycelWireWriterInit(&w, buf, sizeof(buf)), (int)MYCEL_WIRE_OK);
-	assert_int_equal((int)mycelIpcEncodeIncomingEvent(&w, &tx_id, 42ULL, nullptr, 0U), (int)MYCEL_IPC_OK);
-	assert_int_equal((int)mycelWireReaderInit(&r, buf, mycelWireWriterLen(&w)), (int)MYCEL_WIRE_OK);
-	assert_int_equal((int)mycelIpcDecodeIncomingEvent(&r, &rx_id, &rx_ts, &rx_payload, &rx_payload_len), (int)MYCEL_IPC_OK);
-	assert_null(rx_payload);
-	assert_int_equal((uintmax_t)rx_payload_len, (uintmax_t)0U);
-	assert_int_equal((uintmax_t)rx_ts, (uintmax_t)42ULL);
-}
-
 #pragma endregion
 
 int main(void) {
@@ -251,6 +287,7 @@ int main(void) {
 		cmocka_unit_test(testIpcNodeStatusRoundtrip),
 		cmocka_unit_test(testIpcPeerListRoundtripAndBounds),
 		cmocka_unit_test(testIpcSendReqAndIncomingEventZeroCopy),
+		cmocka_unit_test(testIpcPortReqRoundtripAndBounds),
 	};
 
 	return cmocka_run_group_tests(tests, nullptr, nullptr);

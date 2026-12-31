@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -36,11 +37,11 @@ static void ctlPrintUsage(const char* prog) {
 		stderr,
 		"Usage: %s [-s <socket_path>] <command> [args...]\n"
 		"Commands:\n"
-		"\tversion                   Print libmycel-client API version\n"
-		"\tstatus                    Show local daemon status\n"
-		"\tpeers                     List connected peers\n"
-		"\tsend <peer_hex> <msg>     Send a UTF-8 message to a peer\n"
-		"\tlisten [timeout_ms]       Listen for incoming messages (Ctrl+C to stop)\n",
+		"\tversion                                     Print libmycel-client API version\n"
+		"\tstatus                                      Show local daemon status\n"
+		"\tpeers                                       List connected peers\n"
+		"\tsend <peer_hex> <dst_port> <msg> [src_port] Send a UTF-8 message to a peer port\n"
+		"\tlisten <port> [timeout_ms]                  Bind a port and listen for messages (Ctrl+C to stop)\n",
 		(prog != nullptr) ? prog : "mycel-ctl"
 	);
 }
@@ -155,6 +156,29 @@ static bool ctlParsePeerId(const char* hex, MycelPublicPeerIdPtr out_id) {
 	return ok;
 }
 
+static bool ctlParsePort(const char* str, bool allow_zero, uint32_t* out_port) {
+	bool ok = false;
+
+	if (out_port != nullptr) {
+		*out_port = 0U;
+	}
+
+	if ((str != nullptr) && (out_port != nullptr) && (str[0] != '\0') && (str[0] != '-')) {
+		char* end = nullptr;
+		errno = 0;
+		const unsigned long long val = strtoull(str, &end, 10);
+
+		if ((errno == 0) && (end != str) && (*end == '\0') && (val <= (unsigned long long)UINT32_MAX)) {
+			if (allow_zero || (val > 0ULL)) {
+				*out_port = (uint32_t)val;
+				ok = true;
+			}
+		}
+	}
+
+	return ok;
+}
+
 #pragma endregion
 
 #pragma region Subcommands
@@ -215,7 +239,7 @@ static int ctlCmdPeers(MycelClientPtr client) {
 	return exit_code;
 }
 
-static int ctlCmdSend(MycelClientPtr client, const char* peer_hex, const char* msg) {
+static int ctlCmdSend(MycelClientPtr client, const char* peer_hex, uint32_t src_port, uint32_t dst_port, const char* msg) {
 	int exit_code = EXIT_FAILURE;
 
 	if ((client != nullptr) && (peer_hex != nullptr) && (msg != nullptr)) {
@@ -227,9 +251,9 @@ static int ctlCmdSend(MycelClientPtr client, const char* peer_hex, const char* m
 		} else if (msg_len > (size_t)MYCEL_CLIENT_MAX_PAYLOAD_SIZE) {
 			fprintf(stderr, "mycel-ctl: message exceeds maximum payload size (%u bytes)\n", (unsigned)MYCEL_CLIENT_MAX_PAYLOAD_SIZE);
 		} else {
-			const MycelErr err = mycelClientSend(client, &dest_id, (const uint8_t*)msg, msg_len);
+			const MycelErr err = mycelClientSend(client, &dest_id, src_port, dst_port, (const uint8_t*)msg, msg_len);
 			if (err == MYCEL_OK) {
-				fprintf(stdout, "sent %zu bytes\n", msg_len);
+				fprintf(stdout, "sent %zu bytes (src_port=%" PRIu32 " dst_port=%" PRIu32 ")\n", msg_len, src_port, dst_port);
 				exit_code = EXIT_SUCCESS;
 			} else {
 				fprintf(stderr, "mycel-ctl: send failed: %s\n", mycelErrStr(err));
@@ -240,42 +264,50 @@ static int ctlCmdSend(MycelClientPtr client, const char* peer_hex, const char* m
 	return exit_code;
 }
 
-static int ctlCmdListen(MycelClientPtr client, int32_t timeout_ms) {
+static int ctlCmdListen(MycelClientPtr client, uint32_t port, int32_t timeout_ms) {
 	int exit_code = EXIT_FAILURE;
 
 	if (client != nullptr) {
-		struct sigaction sa = {};
-		sa.sa_handler = ctlHandleSignal;
-		sigemptyset(&sa.sa_mask);
-		(void)sigaction(SIGINT, &sa, nullptr);
-		(void)sigaction(SIGTERM, &sa, nullptr);
+		const MycelErr bind_err = mycelClientBind(client, port);
 
-		const int32_t poll_ms = (timeout_ms > 0) ? timeout_ms : (int32_t)MYCEL_CTL_DEFAULT_RECV_TIMEOUT_MS;
-		bool fatal = false;
+		if (bind_err != MYCEL_OK) {
+			fprintf(stderr, "mycel-ctl: bind(%" PRIu32 ") failed: %s\n", port, mycelErrStr(bind_err));
+		} else {
+			struct sigaction sa = {};
+			sa.sa_handler = ctlHandleSignal;
+			sigemptyset(&sa.sa_mask);
+			(void)sigaction(SIGINT, &sa, nullptr);
+			(void)sigaction(SIGTERM, &sa, nullptr);
 
-		while ((!g_ctl_stop) && (!fatal)) {
-			MycelIncomingMsg msg = {};
-			const MycelErr err = mycelClientRecv(client, &msg, poll_ms);
+			const int32_t poll_ms = (timeout_ms > 0) ? timeout_ms : (int32_t)MYCEL_CTL_DEFAULT_RECV_TIMEOUT_MS;
+			bool fatal = false;
 
-			if (err == MYCEL_OK) {
-				fprintf(stdout, "[%" PRIu64 "] ", msg.timestamp_ms);
-				ctlPrintPeerId(stdout, &msg.sender_id);
-				fprintf(stdout, ": ");
-				if ((msg.payload != nullptr) && (msg.payload_len > 0U)) {
-					(void)fwrite(msg.payload, 1U, msg.payload_len, stdout);
-				}
-				fprintf(stdout, "\n");
-				fflush(stdout);
-			} else if (err != MYCEL_ERR_TIMEOUT) {
-				if (!g_ctl_stop) {
-					fprintf(stderr, "mycel-ctl: recv failed: %s\n", mycelErrStr(err));
-					fatal = true;
+			while ((!g_ctl_stop) && (!fatal)) {
+				MycelIncomingMsg msg = {};
+				const MycelErr err = mycelClientRecv(client, &msg, poll_ms);
+
+				if (err == MYCEL_OK) {
+					fprintf(stdout, "[%" PRIu64 "] ", msg.timestamp_ms);
+					ctlPrintPeerId(stdout, &msg.sender_id);
+					fprintf(stdout, ":%" PRIu32 " -> :%" PRIu32 ": ", msg.src_port, msg.dst_port);
+					if ((msg.payload != nullptr) && (msg.payload_len > 0U)) {
+						(void)fwrite(msg.payload, 1U, msg.payload_len, stdout);
+					}
+					fprintf(stdout, "\n");
+					fflush(stdout);
+				} else if (err != MYCEL_ERR_TIMEOUT) {
+					if (!g_ctl_stop) {
+						fprintf(stderr, "mycel-ctl: recv failed: %s\n", mycelErrStr(err));
+						fatal = true;
+					}
 				}
 			}
-		}
 
-		if (!fatal) {
-			exit_code = EXIT_SUCCESS;
+			(void)mycelClientUnbind(client, port);
+
+			if (!fatal) {
+				exit_code = EXIT_SUCCESS;
+			}
 		}
 	}
 
@@ -342,25 +374,41 @@ int main(int argc, char** argv) {
 					exit_code = ctlCmdStatus(client);
 				} else if ((strcmp(cmd, "peers") == 0) && (remaining == 0)) {
 					exit_code = ctlCmdPeers(client);
-				} else if ((strcmp(cmd, "send") == 0) && (remaining == 2)) {
-					exit_code = ctlCmdSend(client, argv[optind + 1], argv[optind + 2]);
-				} else if ((strcmp(cmd, "listen") == 0) && (remaining <= 1)) {
-					int32_t timeout_ms = (int32_t)MYCEL_CTL_DEFAULT_RECV_TIMEOUT_MS;
-					bool timeout_ok = true;
+				} else if ((strcmp(cmd, "send") == 0) && ((remaining == 3) || (remaining == 4))) {
+					uint32_t dst_port = 0U;
+					uint32_t src_port = 0U;
+					bool ports_ok = ctlParsePort(argv[optind + 2], false, &dst_port);
 
-					if (remaining == 1) {
+					if (!ports_ok) {
+						fprintf(stderr, "mycel-ctl: invalid dst_port (expected 1..4294967295)\n");
+					} else if ((remaining == 4) && (!ctlParsePort(argv[optind + 4], true, &src_port))) {
+						fprintf(stderr, "mycel-ctl: invalid src_port (expected 0..4294967295)\n");
+						ports_ok = false;
+					}
+
+					if (ports_ok) {
+						exit_code = ctlCmdSend(client, argv[optind + 1], src_port, dst_port, argv[optind + 3]);
+					}
+				} else if ((strcmp(cmd, "listen") == 0) && ((remaining == 1) || (remaining == 2))) {
+					uint32_t port = 0U;
+					int32_t timeout_ms = (int32_t)MYCEL_CTL_DEFAULT_RECV_TIMEOUT_MS;
+					bool args_ok = ctlParsePort(argv[optind + 1], false, &port);
+
+					if (!args_ok) {
+						fprintf(stderr, "mycel-ctl: invalid port (expected 1..4294967295)\n");
+					} else if (remaining == 2) {
 						char* end = nullptr;
-						const long val = strtol(argv[optind + 1], &end, 10);
-						if ((end != argv[optind + 1]) && (*end == '\0') && (val > 0L) && (val <= 60000L)) {
+						const long val = strtol(argv[optind + 2], &end, 10);
+						if ((end != argv[optind + 2]) && (*end == '\0') && (val > 0L) && (val <= 60000L)) {
 							timeout_ms = (int32_t)val;
 						} else {
 							fprintf(stderr, "mycel-ctl: invalid timeout_ms\n");
-							timeout_ok = false;
+							args_ok = false;
 						}
 					}
 
-					if (timeout_ok) {
-						exit_code = ctlCmdListen(client, timeout_ms);
+					if (args_ok) {
+						exit_code = ctlCmdListen(client, port, timeout_ms);
 					}
 				} else {
 					ctlPrintUsage(argv[0]);

@@ -85,6 +85,73 @@ static int8_t mycelDaemonMapNodeErr(MycelNodeErr err) {
 	return mapped;
 }
 
+static bool mycelDaemonClientHasPort(const MycelIpcClient* client, uint32_t port) {
+	bool found = false;
+
+	if ((client != nullptr) && (port != (uint32_t)MYCEL_PORT_NONE)) {
+		for (size_t i = 0U; (i < client->bound_port_count) && (!found); i++) {
+			if (client->bound_ports[i] == port) {
+				found = true;
+			}
+		}
+	}
+
+	return found;
+}
+
+static MycelErr mycelDaemonClientBindPort(MycelDaemonLoopPtr loop, size_t idx, uint32_t port) {
+	MycelErr output = MYCEL_ERR_INVALID_ARG;
+
+	if ((loop != nullptr) && (idx < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS) && (port != (uint32_t)MYCEL_PORT_NONE)) {
+		MycelIpcClientPtr client = &loop->clients[idx];
+
+		if (mycelDaemonClientHasPort(client, port)) {
+			output = MYCEL_OK;
+		} else {
+			bool taken_by_other = false;
+
+			for (size_t i = 0U; (i < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS) && (!taken_by_other); i++) {
+				if ((i != idx) && loop->clients[i].active && mycelDaemonClientHasPort(&loop->clients[i], port)) {
+					taken_by_other = true;
+				}
+			}
+
+			if (taken_by_other) {
+				output = MYCEL_ERR_DENIED;
+			} else if (client->bound_port_count >= (size_t)MYCEL_DAEMON_MAX_BOUND_PORTS) {
+				output = MYCEL_ERR_NOMEM;
+			} else {
+				client->bound_ports[client->bound_port_count] = port;
+				client->bound_port_count++;
+				output = MYCEL_OK;
+			}
+		}
+	}
+
+	return output;
+}
+
+static MycelErr mycelDaemonClientUnbindPort(MycelDaemonLoopPtr loop, size_t idx, uint32_t port) {
+	MycelErr output = MYCEL_ERR_INVALID_ARG;
+
+	if ((loop != nullptr) && (idx < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS) && (port != (uint32_t)MYCEL_PORT_NONE)) {
+		MycelIpcClientPtr client = &loop->clients[idx];
+		bool removed = false;
+
+		for (size_t i = 0U; (i < client->bound_port_count) && (!removed); i++) {
+			if (client->bound_ports[i] == port) {
+				client->bound_ports[i] = client->bound_ports[client->bound_port_count - 1U];
+				client->bound_ports[client->bound_port_count - 1U] = 0U;
+				client->bound_port_count--;
+				removed = true;
+				output = MYCEL_OK;
+			}
+		}
+	}
+
+	return output;
+}
+
 static void mycelDaemonClientClose(MycelDaemonLoopPtr loop, size_t idx) {
 	if ((loop != nullptr) && (idx < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS)) {
 		MycelIpcClientPtr client = &loop->clients[idx];
@@ -365,30 +432,94 @@ static bool mycelDaemonDispatchIpcRequest(
 			}
 			break;
 		}
+		case MYCEL_IPC_OP_BIND_REQ: {
+			if (client->handshake_done && (payload != nullptr)) {
+				MycelWireReader r = {};
+				uint32_t port = 0U;
+				int8_t status = (int8_t)MYCEL_ERR_INVALID_ARG;
+
+				if ((mycelWireReaderInit(&r, payload, (size_t)hdr->payload_len) == MYCEL_WIRE_OK) &&
+					(mycelIpcDecodePortReq(&r, &port) == MYCEL_IPC_OK)) {
+					status = (int8_t)mycelDaemonClientBindPort(loop, idx, port);
+				}
+
+				keep_alive = mycelDaemonClientQueueMsg(
+					loop,
+					idx,
+					MYCEL_IPC_OP_BIND_RESP,
+					status,
+					nullptr,
+					0U
+				);
+			}
+			break;
+		}
+		case MYCEL_IPC_OP_UNBIND_REQ: {
+			if (client->handshake_done && (payload != nullptr)) {
+				MycelWireReader r = {};
+				uint32_t port = 0U;
+				int8_t status = (int8_t)MYCEL_ERR_INVALID_ARG;
+
+				if ((mycelWireReaderInit(&r, payload, (size_t)hdr->payload_len) == MYCEL_WIRE_OK) &&
+					(mycelIpcDecodePortReq(&r, &port) == MYCEL_IPC_OK)) {
+					status = (int8_t)mycelDaemonClientUnbindPort(loop, idx, port);
+				}
+
+				keep_alive = mycelDaemonClientQueueMsg(
+					loop,
+					idx,
+					MYCEL_IPC_OP_UNBIND_RESP,
+					status,
+					nullptr,
+					0U
+				);
+			}
+			break;
+		}
 		case MYCEL_IPC_OP_SEND_REQ: {
 			if (client->handshake_done && (payload != nullptr)) {
 				MycelWireReader r = {};
 				MycelPublicPeerId pub_dest = {};
+				uint32_t src_port = 0U;
+				uint32_t dst_port = 0U;
 				const uint8_t* msg_ptr = nullptr;
 				size_t msg_len = 0U;
 
 				if ((mycelWireReaderInit(&r, payload, (size_t)hdr->payload_len) == MYCEL_WIRE_OK) &&
-					(mycelIpcDecodeSendReq(&r, &pub_dest, &msg_ptr, &msg_len) == MYCEL_IPC_OK)) {
-					MycelPeerId dest_id = {};
-					memcpy(dest_id.bytes, pub_dest.bytes, (size_t)MYCEL_PEER_ID_SIZE);
+					(mycelIpcDecodeSendReq(&r, &pub_dest, &src_port, &dst_port, &msg_ptr, &msg_len) == MYCEL_IPC_OK) &&
+					(dst_port != (uint32_t)MYCEL_PORT_NONE)) {
+					const size_t app_frame_len = (size_t)MYCEL_DAEMON_APP_HEADER_SIZE + msg_len;
+					uint8_t* app_buf = (uint8_t*)malloc(app_frame_len);
+					int8_t status = (int8_t)MYCEL_ERR_NOMEM;
 
-					const MycelNodeErr n_err = mycelNodeSendData(
-						loop->node,
-						&dest_id,
-						msg_ptr,
-						msg_len,
-						now_ms
-					);
+					if (app_buf != nullptr) {
+						MycelWireWriter w = {};
+						if ((mycelWireWriterInit(&w, app_buf, app_frame_len) == MYCEL_WIRE_OK) &&
+							(mycelWireWriteU32(&w, src_port) == MYCEL_WIRE_OK) &&
+							(mycelWireWriteU32(&w, dst_port) == MYCEL_WIRE_OK) &&
+							((msg_len == 0U) || (mycelWireWriteBytes(&w, msg_ptr, msg_len) == MYCEL_WIRE_OK))) {
+							MycelPeerId dest_id = {};
+							memcpy(dest_id.bytes, pub_dest.bytes, (size_t)MYCEL_PEER_ID_SIZE);
+
+							const MycelNodeErr n_err = mycelNodeSendData(
+								loop->node,
+								&dest_id,
+								app_buf,
+								mycelWireWriterLen(&w),
+								now_ms
+							);
+							status = mycelDaemonMapNodeErr(n_err);
+						} else {
+							status = (int8_t)MYCEL_ERR_INTERNAL;
+						}
+						free(app_buf);
+					}
+
 					keep_alive = mycelDaemonClientQueueMsg(
 						loop,
 						idx,
 						MYCEL_IPC_OP_SEND_RESP,
-						mycelDaemonMapNodeErr(n_err),
+						status,
 						nullptr,
 						0U
 					);
@@ -777,31 +908,51 @@ void mycelDaemonLoopOnLocalData(void* user_ctx, const MycelIncomingMsg* msg) {
 	MycelDaemonLoopPtr loop = (MycelDaemonLoopPtr)user_ctx;
 
 	if ((loop != nullptr) && loop->initialized && (msg != nullptr) &&
+		(msg->payload != nullptr) &&
+		(msg->payload_len >= (size_t)MYCEL_DAEMON_APP_HEADER_SIZE) &&
 		(msg->payload_len <= (size_t)MYCEL_FRAME_HARD_PAYLOAD_MAX)) {
-		const size_t encoded_cap = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + 8U + 4U + msg->payload_len;
-		uint8_t* encoded = (uint8_t*)malloc(encoded_cap);
-		MycelWireWriter w = {};
+		MycelWireReader app_r = {};
+		uint32_t src_port = 0U;
+		uint32_t dst_port = 0U;
 
-		if ((encoded != nullptr) &&
-			(mycelWireWriterInit(&w, encoded, encoded_cap) == MYCEL_WIRE_OK) &&
-			(mycelIpcEncodeIncomingEvent(&w, &msg->sender_id, msg->timestamp_ms, msg->payload, msg->payload_len) == MYCEL_IPC_OK)) {
-			const size_t encoded_len = mycelWireWriterLen(&w);
+		if ((mycelWireReaderInit(&app_r, msg->payload, msg->payload_len) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU32(&app_r, &src_port) == MYCEL_WIRE_OK) &&
+			(mycelWireReadU32(&app_r, &dst_port) == MYCEL_WIRE_OK) &&
+			(dst_port != (uint32_t)MYCEL_PORT_NONE)) {
+			const size_t app_payload_len = msg->payload_len - (size_t)MYCEL_DAEMON_APP_HEADER_SIZE;
+			const uint8_t* app_payload = (app_payload_len > 0U)
+				? (msg->payload + (size_t)MYCEL_DAEMON_APP_HEADER_SIZE)
+				: nullptr;
 
-			for (size_t i = 0U; i < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS; i++) {
-				if (loop->clients[i].active && loop->clients[i].handshake_done) {
-					(void)mycelDaemonClientQueueMsg(
-						loop,
-						i,
-						MYCEL_IPC_OP_INCOMING_EVENT,
-						(int8_t)MYCEL_OK,
-						encoded,
-						encoded_len
-					);
+			const size_t encoded_cap = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + (sizeof(uint32_t) * 2U) + sizeof(uint64_t) + app_payload_len;
+			uint8_t* encoded = (uint8_t*)malloc(encoded_cap);
+			MycelWireWriter w = {};
+
+			if ((encoded != nullptr) &&
+				(mycelWireWriterInit(&w, encoded, encoded_cap) == MYCEL_WIRE_OK) &&
+				(mycelIpcEncodeIncomingEvent(&w, &msg->sender_id, src_port, dst_port, msg->timestamp_ms, app_payload, app_payload_len) == MYCEL_IPC_OK)) {
+				const size_t encoded_len = mycelWireWriterLen(&w);
+				bool delivered = false;
+
+				for (size_t i = 0U; (i < (size_t)MYCEL_DAEMON_MAX_IPC_CLIENTS) && (!delivered); i++) {
+					if (loop->clients[i].active &&
+						loop->clients[i].handshake_done &&
+						mycelDaemonClientHasPort(&loop->clients[i], dst_port)) {
+						(void)mycelDaemonClientQueueMsg(
+							loop,
+							i,
+							MYCEL_IPC_OP_INCOMING_EVENT,
+							(int8_t)MYCEL_OK,
+							encoded,
+							encoded_len
+						);
+						delivered = true;
+					}
 				}
 			}
-		}
 
-		free(encoded);
+			free(encoded);
+		}
 	}
 }
 

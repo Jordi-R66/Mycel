@@ -13,6 +13,8 @@
 
 typedef enum mycel_daemon_const : uint32_t {
 	MYCEL_DAEMON_MAX_IPC_CLIENTS = 16U,
+	MYCEL_DAEMON_MAX_BOUND_PORTS = 16U,
+	MYCEL_DAEMON_APP_HEADER_SIZE = 8U,
 	MYCEL_DAEMON_MAX_EPOLL_EVENTS = 32U,
 	MYCEL_DAEMON_DEFAULT_TICK_MS = 250U,
 	MYCEL_DAEMON_IPC_BACKLOG = 16U,
@@ -45,6 +47,8 @@ typedef struct mycel_ipc_client {
 	size_t tx_cap;
 	size_t tx_len;
 	size_t tx_off;
+	uint32_t bound_ports[MYCEL_DAEMON_MAX_BOUND_PORTS];
+	size_t bound_port_count;
 } MycelIpcClient, * MycelIpcClientPtr;
 
 typedef struct mycel_daemon_loop {
@@ -67,6 +71,8 @@ typedef struct mycel_daemon_loop {
 
 #pragma region Daemon loop API
 
+/// Initializes the epoll reactor, binds the Unix IPC listening socket, sets up the periodic
+/// tick timerfd, optionally installs signalfd for SIGINT/SIGTERM, and attaches all open node interfaces.
 MycelDaemonErr mycelDaemonLoopInit(
 	MycelDaemonLoopPtr loop,
 	MycelNodePtr node,
@@ -75,15 +81,27 @@ MycelDaemonErr mycelDaemonLoopInit(
 	bool enable_signalfd
 );
 
+/// Closes all connected IPC clients, file descriptors, removes the IPC socket file, and zeroes loop.
 void mycelDaemonLoopDestroy(MycelDaemonLoopPtr loop);
 
+/// Registers an open network interface file descriptor into the daemon epoll reactor.
 MycelDaemonErr mycelDaemonLoopAttachIface(MycelDaemonLoopPtr loop, const MycelNetIface* iface);
+
+/// Removes a network interface file descriptor from the daemon epoll reactor.
 MycelDaemonErr mycelDaemonLoopDetachIface(MycelDaemonLoopPtr loop, const MycelNetIface* iface);
 
+/// Runs a single epoll_wait iteration (up to timeout_ms) and dispatches all ready events.
 MycelDaemonErr mycelDaemonLoopStep(MycelDaemonLoopPtr loop, int timeout_ms);
+
+/// Runs the daemon event loop until mycelDaemonLoopStop() is called or a fatal I/O error occurs.
 MycelDaemonErr mycelDaemonLoopRun(MycelDaemonLoopPtr loop);
+
+/// Signals the event loop to exit cleanly after the current iteration.
 void mycelDaemonLoopStop(MycelDaemonLoopPtr loop);
 
+/// Node callback invoked when a DATA frame reaches this local node.
+/// Extracts the 8-byte application port header and forwards the payload only to the IPC client
+/// that has bound dst_port.
 void mycelDaemonLoopOnLocalData(void* user_ctx, const MycelIncomingMsg* msg);
 
 #pragma endregion

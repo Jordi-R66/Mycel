@@ -22,6 +22,8 @@ typedef enum mycel_client_const : size_t {
 
 typedef struct mycel_queued_event {
 	MycelPublicPeerId sender_id;
+	uint32_t src_port;
+	uint32_t dst_port;
 	uint64_t timestamp_ms;
 	size_t payload_len;
 	uint8_t* payload;
@@ -70,6 +72,8 @@ static void mycelClientClearEventQueue(MycelClientPtr client) {
 			free(client->event_queue[i].payload);
 			client->event_queue[i].payload = nullptr;
 			client->event_queue[i].payload_len = 0U;
+			client->event_queue[i].src_port = 0U;
+			client->event_queue[i].dst_port = 0U;
 			client->event_queue[i].timestamp_ms = 0ULL;
 			memset(&client->event_queue[i].sender_id, 0, sizeof(client->event_queue[i].sender_id));
 		}
@@ -78,7 +82,15 @@ static void mycelClientClearEventQueue(MycelClientPtr client) {
 	}
 }
 
-static MycelErr mycelClientEnqueueEvent(MycelClientPtr client, const MycelPublicPeerId* sender_id, uint64_t timestamp_ms, const uint8_t* payload, size_t payload_len) {
+static MycelErr mycelClientEnqueueEvent(
+	MycelClientPtr client,
+	const MycelPublicPeerId* sender_id,
+	uint32_t src_port,
+	uint32_t dst_port,
+	uint64_t timestamp_ms,
+	const uint8_t* payload,
+	size_t payload_len
+) {
 	MycelErr output = MYCEL_ERR_INVALID_ARG;
 
 	if ((client != nullptr) && (sender_id != nullptr) && ((payload_len == 0U) || (payload != nullptr))) {
@@ -97,6 +109,8 @@ static MycelErr mycelClientEnqueueEvent(MycelClientPtr client, const MycelPublic
 		if (output == MYCEL_OK) {
 			const size_t slot_idx = (client->queue_head + client->queue_count) % (size_t)MYCEL_CLIENT_MAX_QUEUED_EVENTS;
 			client->event_queue[slot_idx].sender_id = *sender_id;
+			client->event_queue[slot_idx].src_port = src_port;
+			client->event_queue[slot_idx].dst_port = dst_port;
 			client->event_queue[slot_idx].timestamp_ms = timestamp_ms;
 			client->event_queue[slot_idx].payload_len = payload_len;
 			client->event_queue[slot_idx].payload = copy;
@@ -133,6 +147,8 @@ static MycelErr mycelClientDequeueEvent(MycelClientPtr client, MycelIncomingMsgP
 			if (output == MYCEL_OK) {
 				memset(out_msg, 0, sizeof(*out_msg));
 				out_msg->sender_id = slot->sender_id;
+				out_msg->src_port = slot->src_port;
+				out_msg->dst_port = slot->dst_port;
 				out_msg->timestamp_ms = slot->timestamp_ms;
 				out_msg->payload_len = slot->payload_len;
 
@@ -144,6 +160,8 @@ static MycelErr mycelClientDequeueEvent(MycelClientPtr client, MycelIncomingMsgP
 				free(slot->payload);
 				slot->payload = nullptr;
 				slot->payload_len = 0U;
+				slot->src_port = 0U;
+				slot->dst_port = 0U;
 				slot->timestamp_ms = 0ULL;
 				memset(&slot->sender_id, 0, sizeof(slot->sender_id));
 
@@ -352,18 +370,20 @@ static MycelErr mycelClientSendAndAwaitResp(
 				} else if (hdr.op == MYCEL_IPC_OP_INCOMING_EVENT) {
 					MycelWireReader r = { 0 };
 					MycelPublicPeerId sender_id = { 0 };
+					uint32_t src_port = 0U;
+					uint32_t dst_port = 0U;
 					uint64_t timestamp_ms = 0ULL;
 					const uint8_t* ev_payload = nullptr;
 					size_t ev_payload_len = 0U;
 
 					const MycelWireErr r_err = mycelWireReaderInit(&r, payload, (size_t)hdr.payload_len);
 					const MycelIpcErr ev_err = (r_err == MYCEL_WIRE_OK)
-						? mycelIpcDecodeIncomingEvent(&r, &sender_id, &timestamp_ms, &ev_payload, &ev_payload_len)
+						? mycelIpcDecodeIncomingEvent(&r, &sender_id, &src_port, &dst_port, &timestamp_ms, &ev_payload, &ev_payload_len)
 						: MYCEL_IPC_ERR_WIRE;
 					output = (ev_err == MYCEL_IPC_OK) ? MYCEL_OK : MYCEL_ERR_INTERNAL;
 
 					if (output == MYCEL_OK) {
-						output = mycelClientEnqueueEvent(client, &sender_id, timestamp_ms, ev_payload, ev_payload_len);
+						output = mycelClientEnqueueEvent(client, &sender_id, src_port, dst_port, timestamp_ms, ev_payload, ev_payload_len);
 					}
 				} else {
 					output = MYCEL_ERR_INTERNAL;
@@ -615,18 +635,89 @@ MYCEL_API MycelErr mycelClientListPeers(MycelClientPtr client, MycelPeerInfoPtr 
 	return output;
 }
 
-MYCEL_API MycelErr mycelClientSend(MycelClientPtr client, const MycelPublicPeerId* dest_id, const uint8_t* payload, size_t payload_len) {
+MYCEL_API MycelErr mycelClientBind(MycelClientPtr client, uint32_t port) {
+	MycelErr output = MYCEL_ERR_INVALID_ARG;
+
+	if ((client != nullptr) && (port != (uint32_t)MYCEL_PORT_NONE)) {
+		uint8_t req_buf[sizeof(uint32_t)] = { 0 };
+		MycelWireWriter w = { 0 };
+		const MycelWireErr w_err = mycelWireWriterInit(&w, req_buf, sizeof(req_buf));
+		const MycelIpcErr ipc_err = (w_err == MYCEL_WIRE_OK) ? mycelIpcEncodePortReq(&w, port) : MYCEL_IPC_ERR_WIRE;
+		output = (ipc_err == MYCEL_IPC_OK) ? MYCEL_OK : MYCEL_ERR_INTERNAL;
+
+		if (output == MYCEL_OK) {
+			MycelIpcHeader resp_hdr = { 0 };
+			const uint8_t* resp_payload = nullptr;
+			output = mycelClientSendAndAwaitResp(
+				client,
+				MYCEL_IPC_OP_BIND_REQ,
+				MYCEL_IPC_OP_BIND_RESP,
+				req_buf,
+				mycelWireWriterLen(&w),
+				&resp_hdr,
+				&resp_payload
+			);
+
+			if (output == MYCEL_OK) {
+				output = mycelClientNormalizeStatus(resp_hdr.status);
+			}
+		}
+	}
+
+	return output;
+}
+
+MYCEL_API MycelErr mycelClientUnbind(MycelClientPtr client, uint32_t port) {
+	MycelErr output = MYCEL_ERR_INVALID_ARG;
+
+	if ((client != nullptr) && (port != (uint32_t)MYCEL_PORT_NONE)) {
+		uint8_t req_buf[sizeof(uint32_t)] = { 0 };
+		MycelWireWriter w = { 0 };
+		const MycelWireErr w_err = mycelWireWriterInit(&w, req_buf, sizeof(req_buf));
+		const MycelIpcErr ipc_err = (w_err == MYCEL_WIRE_OK) ? mycelIpcEncodePortReq(&w, port) : MYCEL_IPC_ERR_WIRE;
+		output = (ipc_err == MYCEL_IPC_OK) ? MYCEL_OK : MYCEL_ERR_INTERNAL;
+
+		if (output == MYCEL_OK) {
+			MycelIpcHeader resp_hdr = { 0 };
+			const uint8_t* resp_payload = nullptr;
+			output = mycelClientSendAndAwaitResp(
+				client,
+				MYCEL_IPC_OP_UNBIND_REQ,
+				MYCEL_IPC_OP_UNBIND_RESP,
+				req_buf,
+				mycelWireWriterLen(&w),
+				&resp_hdr,
+				&resp_payload
+			);
+
+			if (output == MYCEL_OK) {
+				output = mycelClientNormalizeStatus(resp_hdr.status);
+			}
+		}
+	}
+
+	return output;
+}
+
+MYCEL_API MycelErr mycelClientSend(
+	MycelClientPtr client,
+	const MycelPublicPeerId* dest_id,
+	uint32_t src_port,
+	uint32_t dst_port,
+	const uint8_t* payload,
+	size_t payload_len
+) {
 	MycelErr output = MYCEL_ERR_INVALID_ARG;
 	const bool has_valid_payload = (payload_len == 0U) || (payload != nullptr);
 
-	if ((client != nullptr) && (dest_id != nullptr) && has_valid_payload) {
+	if ((client != nullptr) && (dest_id != nullptr) && (dst_port != (uint32_t)MYCEL_PORT_NONE) && has_valid_payload) {
 		output = (payload_len <= (size_t)MYCEL_CLIENT_MAX_PAYLOAD_SIZE) ? MYCEL_OK : MYCEL_ERR_MSG_TOO_LARGE;
 
 		uint8_t* req_buf = nullptr;
 		size_t req_len = 0U;
 
 		if (output == MYCEL_OK) {
-			const size_t cap = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + payload_len;
+			const size_t cap = (size_t)MYCEL_PUBLIC_PEER_ID_SIZE + (sizeof(uint32_t) * 2U) + payload_len;
 			req_buf = (uint8_t*)malloc(cap);
 			output = (req_buf != nullptr) ? MYCEL_OK : MYCEL_ERR_NOMEM;
 
@@ -634,7 +725,7 @@ MYCEL_API MycelErr mycelClientSend(MycelClientPtr client, const MycelPublicPeerI
 				MycelWireWriter w = { 0 };
 				const MycelWireErr w_err = mycelWireWriterInit(&w, req_buf, cap);
 				const MycelIpcErr ipc_err = (w_err == MYCEL_WIRE_OK)
-					? mycelIpcEncodeSendReq(&w, dest_id, payload, payload_len)
+					? mycelIpcEncodeSendReq(&w, dest_id, src_port, dst_port, payload, payload_len)
 					: MYCEL_IPC_ERR_WIRE;
 				output = (ipc_err == MYCEL_IPC_OK) ? MYCEL_OK : MYCEL_ERR_INTERNAL;
 				req_len = mycelWireWriterLen(&w);
@@ -696,7 +787,15 @@ MYCEL_API MycelErr mycelClientRecv(MycelClientPtr client, MycelIncomingMsgPtr ou
 				const uint8_t* ev_payload = nullptr;
 				const MycelWireErr r_err = mycelWireReaderInit(&r, payload, (size_t)hdr.payload_len);
 				const MycelIpcErr ipc_err = (r_err == MYCEL_WIRE_OK)
-					? mycelIpcDecodeIncomingEvent(&r, &out_msg->sender_id, &out_msg->timestamp_ms, &ev_payload, &out_msg->payload_len)
+					? mycelIpcDecodeIncomingEvent(
+						&r,
+						&out_msg->sender_id,
+						&out_msg->src_port,
+						&out_msg->dst_port,
+						&out_msg->timestamp_ms,
+						&ev_payload,
+						&out_msg->payload_len
+					)
 					: MYCEL_IPC_ERR_WIRE;
 				output = (ipc_err == MYCEL_IPC_OK) ? MYCEL_OK : MYCEL_ERR_INTERNAL;
 

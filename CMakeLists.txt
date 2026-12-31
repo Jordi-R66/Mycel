@@ -241,4 +241,20 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME transport_drivers COMMAND test_transport)
+
+	add_executable(test_dht
+		$<TARGET_OBJECTS:mycel_common>
+		src/core/dht.c
+		tests/test_dht.c
+	)
+	target_include_directories(test_dht
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_dht
+		PRIVATE
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME dht_routing COMMAND test_dht)
 endif()

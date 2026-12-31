@@ -50,6 +50,8 @@ add_library(mycel SHARED
 	$<TARGET_OBJECTS:mycel_common>
 	src/core/node.c
 	src/core/dht.c
+	src/core/identity.c
+	src/core/group.c
 	src/core/session.c
 	src/core/crypto.c
 	src/transport/transport.c
@@ -312,4 +314,22 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME node_orchestration COMMAND test_node)
+
+	add_executable(test_identity
+		src/core/crypto.c
+		src/core/identity.c
+		tests/test_identity.c
+	)
+	target_include_directories(test_identity PRIVATE src include)
+	target_link_libraries(test_identity PRIVATE mycel_common OpenSSL::Crypto cmocka)
+	add_test(NAME identity_delegation COMMAND test_identity)
+
+	add_executable(test_group
+		src/core/crypto.c
+		src/core/group.c
+		tests/test_group.c
+	)
+	target_include_directories(test_group PRIVATE src include)
+	target_link_libraries(test_group PRIVATE mycel_common OpenSSL::Crypto cmocka)
+	add_test(NAME virtual_groups COMMAND test_group)
 endif()

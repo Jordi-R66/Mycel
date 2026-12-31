@@ -38,6 +38,17 @@ The repository is structured as a single C monorepo producing four distinct targ
 
 ## Planned Features (Roadmap)
 
+* **Configuration, Service Lifecycle & Packaging:**
+  * Structured configuration file support (e.g., `/etc/mycel/myceld.conf` and user-level config with CLI overrides) and hot reload (`SIGHUP`).
+  * Automatic service integration supporting standard lifecycle commands (`enable`, `start`, `stop`, `restart`, `reload`, `status`) via `systemd` units and compatibility wrappers.
+  * Automated GitHub Actions CI pipeline building binaries, running `ctest`, and publishing `.deb` packages.
+  * Non-root / OpenVPN-like TUN/TAP privilege ergonomics (ambient capabilities, `postinst` `setcap` / group policies, and optional privileged fd handoff).
+* **Identity & Key Rotation Abstraction:**
+  * Decouple `PeerId` from operational ML-DSA-65 / ML-KEM-768 keys using signed delegation/rotation attestations, anti-rollback sequence numbers, and grace windows so keys can rotate without breaking DHT routes, E2E sessions, or IPv6 ULA mappings.
+* **Virtual Group Nodes & Configurable Group Architectures:**
+  * Group-level `GroupId` abstraction decoupled from group encryption keys and epochs, keeping 1-to-1 `MycelSession` anti-replay intact.
+  * Pluggable group topologies: sender keys, encrypted group keys, and E2E fan-out with relay or coordinator nodes.
+  * Optional sender masking policies (group/exit attribution rather than raw `src_peer_id` spoofing in `node.c`).
 * **Wireshark Lua Dissector:**
   * Provide a Lua dissector hooked to EtherType `0x88B5` to decode Mycel application ports and payloads directly inside Wireshark.
 * **Low-Level Transports (L2 / L3) & Fragmentation:**
@@ -46,7 +57,7 @@ The repository is structured as a single C monorepo producing four distinct targ
   * Transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry ~6.5 KB PQ handshakes over 1500-byte MTUs.
 * **Advanced Routing, Security & Diagnostics:**
   * S/Kademlia hardening (identity proof-of-work and disjoint lookup paths) and NAT traversal / hole punching.
-  * Passive burst throughput estimation (`burst_bps`), `MYCEL_FLAG_ACK_REQ` loss tracking, and on-demand diagnostic speedtests gated by `MYCEL_CAP_DIAG`.
+  * Passive burst throughput estimation (`burst_bps`), `MYCEL_FLAG_ACK_REQ` loss tracking, and opt-in diagnostic speedtests gated by `MYCEL_CAP_DIAG` with configurable per-node refusal policies (disabled by default, hot-reloadable via `SIGHUP`).
 
 ## Build Requirements
 

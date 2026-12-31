@@ -21,8 +21,7 @@ static uint32_t mycelDhtDecayedPeakBps(const MycelLinkMetrics* metrics, uint64_t
 			const uint64_t halvings = elapsed / (uint64_t)MYCEL_DHT_PEAK_DECAY_INTERVAL_MS;
 			if (halvings >= 32ULL) {
 				peak = 0U;
-			}
-			else if (halvings > 0ULL) {
+			} else if (halvings > 0ULL) {
 				peak >>= (uint32_t)halvings;
 			}
 		}
@@ -59,14 +58,11 @@ static uint64_t mycelDhtBurstThroughputBonus(uint32_t peak_bps) {
 
 	if (peak_bps >= 100000000U) {
 		bonus = 250ULL;
-	}
-	else if (peak_bps >= 10000000U) {
+	} else if (peak_bps >= 10000000U) {
 		bonus = 175ULL;
-	}
-	else if (peak_bps >= 1000000U) {
+	} else if (peak_bps >= 1000000U) {
 		bonus = 100ULL;
-	}
-	else if (peak_bps >= 100000U) {
+	} else if (peak_bps >= 100000U) {
 		bonus = 40ULL;
 	}
 
@@ -106,8 +102,7 @@ static MycelDhtErr mycelDhtMapWireErr(MycelWireErr w_err) {
 
 	if (w_err == MYCEL_WIRE_OK) {
 		output = MYCEL_DHT_OK;
-	}
-	else if (w_err == MYCEL_WIRE_ERR_OVERFLOW) {
+	} else if (w_err == MYCEL_WIRE_ERR_OVERFLOW) {
 		output = MYCEL_DHT_ERR_BUFFER;
 	}
 
@@ -149,16 +144,13 @@ int mycelDhtCompareDistance(const MycelPeerId* dist_a, const MycelPeerId* dist_b
 
 	if ((dist_a == nullptr) && (dist_b != nullptr)) {
 		cmp = -1;
-	}
-	else if ((dist_a != nullptr) && (dist_b == nullptr)) {
+	} else if ((dist_a != nullptr) && (dist_b == nullptr)) {
 		cmp = 1;
-	}
-	else if ((dist_a != nullptr) && (dist_b != nullptr)) {
+	} else if ((dist_a != nullptr) && (dist_b != nullptr)) {
 		const int raw = memcmp(dist_a->bytes, dist_b->bytes, (size_t)MYCEL_PEER_ID_SIZE);
 		if (raw < 0) {
 			cmp = -1;
-		}
-		else if (raw > 0) {
+		} else if (raw > 0) {
 			cmp = 1;
 		}
 	}
@@ -271,8 +263,7 @@ MycelDhtErr mycelDhtUpsert(
 				if (rtt_ms > 0U) {
 					if ((updated.metrics.sample_count == 0U) && (updated.metrics.rtt_ewma_ms == 0U)) {
 						updated.metrics.rtt_ewma_ms = rtt_ms;
-					}
-					else {
+					} else {
 						updated.metrics.rtt_ewma_ms = mycelDhtEwmaU32(updated.metrics.rtt_ewma_ms, rtt_ms);
 					}
 					if (updated.metrics.sample_count < UINT32_MAX) {
@@ -284,8 +275,7 @@ MycelDhtErr mycelDhtUpsert(
 					bucket->entries[i] = bucket->entries[i + 1U];
 				}
 				bucket->entries[bucket->count - 1U] = updated;
-			}
-			else if (bucket->count < (size_t)MYCEL_DHT_K) {
+			} else if (bucket->count < (size_t)MYCEL_DHT_K) {
 				MycelDhtEntry fresh = {};
 				fresh.peer_id = *peer_id;
 				fresh.endpoint = *endpoint;
@@ -299,8 +289,7 @@ MycelDhtErr mycelDhtUpsert(
 				bucket->entries[bucket->count] = fresh;
 				bucket->count++;
 				table->total_entries++;
-			}
-			else {
+			} else {
 				bool has_replaceable = false;
 				size_t replace_pos = 0U;
 
@@ -330,8 +319,7 @@ MycelDhtErr mycelDhtUpsert(
 						bucket->entries[i] = bucket->entries[i + 1U];
 					}
 					bucket->entries[bucket->count - 1U] = fresh;
-				}
-				else {
+				} else {
 					if (out_evict_candidate != nullptr) {
 						*out_evict_candidate = bucket->entries[0];
 					}
@@ -375,16 +363,14 @@ MycelDhtErr mycelDhtRecordLinkSample(
 			if (rtt_ms > 0U) {
 				if ((m->sample_count == 0U) && (m->rtt_ewma_ms == 0U)) {
 					m->rtt_ewma_ms = rtt_ms;
-				}
-				else {
+				} else {
 					m->rtt_ewma_ms = mycelDhtEwmaU32(m->rtt_ewma_ms, rtt_ms);
 				}
 			}
 
 			if (m->sample_count == 0U) {
 				m->loss_ewma_permille = (uint16_t)loss_sample;
-			}
-			else {
+			} else {
 				const uint32_t next_loss = mycelDhtEwmaU32((uint32_t)m->loss_ewma_permille, loss_sample);
 				m->loss_ewma_permille = (uint16_t)((next_loss > (uint32_t)MYCEL_DHT_LOSS_SCALE)
 					? (uint32_t)MYCEL_DHT_LOSS_SCALE
@@ -395,8 +381,7 @@ MycelDhtErr mycelDhtRecordLinkSample(
 				if (m->congestion_events < UINT16_MAX) {
 					m->congestion_events++;
 				}
-			}
-			else if ((!packet_lost) && (m->congestion_events > 0U)) {
+			} else if ((!packet_lost) && (m->congestion_events > 0U)) {
 				m->congestion_events--;
 			}
 
@@ -459,8 +444,7 @@ MycelDhtErr mycelDhtRemove(MycelDhtTablePtr table, const MycelPeerId* peer_id) {
 
 			if (mycelDhtBucketFindPos(bucket, peer_id, &pos)) {
 				mycelDhtBucketRemoveAt(table, bucket, pos);
-			}
-			else {
+			} else {
 				output = MYCEL_DHT_ERR_NOT_FOUND;
 			}
 		}
@@ -495,8 +479,7 @@ MycelDhtErr mycelDhtMarkFailed(MycelDhtTablePtr table, const MycelPeerId* peer_i
 						*out_evicted = true;
 					}
 				}
-			}
-			else {
+			} else {
 				output = MYCEL_DHT_ERR_NOT_FOUND;
 			}
 		}
@@ -562,8 +545,7 @@ MycelDhtErr mycelDhtFindClosest(
 							(void)mycelDhtXorDistance(&out_entries[insert_pos - 1U].peer_id, target_id, &prev_dist);
 							if (mycelDhtCompareDistance(&cand_dist, &prev_dist) < 0) {
 								insert_pos--;
-							}
-							else {
+							} else {
 								pos_found = true;
 							}
 						}
@@ -605,8 +587,7 @@ size_t mycelDhtEvictStale(MycelDhtTablePtr table, uint64_t now_ms) {
 						bucket->entries[write_idx] = bucket->entries[i];
 					}
 					write_idx++;
-				}
-				else if (entry->active) {
+				} else if (entry->active) {
 					evicted++;
 					if (table->total_entries > 0U) {
 						table->total_entries--;
@@ -807,8 +788,7 @@ MycelDhtErr mycelDhtDecodeFindNodeResp(
 
 		if (output == MYCEL_DHT_OK) {
 			*out_count = (size_t)count;
-		}
-		else {
+		} else {
 			memset(out_target_id, 0, sizeof(*out_target_id));
 			if ((out_contacts != nullptr) && (max_contacts > 0U)) {
 				memset(out_contacts, 0, max_contacts * sizeof(MycelDhtContact));

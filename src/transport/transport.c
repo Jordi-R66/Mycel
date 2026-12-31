@@ -459,8 +459,7 @@ MycelTransportErr mycelTransportIpParseEndpoint(
 				} else {
 					output = MYCEL_TRANSPORT_ERR_ADDR_FORMAT;
 				}
-			}
-			else {
+			} else {
 				const char* colon = strrchr(cursor, ':');
 				const size_t host_len = (colon != nullptr) ? (size_t)(colon - cursor) : 0U;
 
@@ -544,8 +543,7 @@ MycelTransportErr mycelTransportIpFormatEndpoint(
 				memcpy(&in6, &ep->addr[3], sizeof(in6));
 				if (inet_ntop(AF_INET6, &in6, ip_str, sizeof(ip_str)) != nullptr) {
 					written = snprintf(out_buf, out_cap, "%s[%s]:%u", scheme, ip_str, (unsigned)port);
-				}
-				else {
+				} else {
 					output = MYCEL_TRANSPORT_ERR_ADDR_FORMAT;
 				}
 			} else {

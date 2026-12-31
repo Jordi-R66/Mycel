@@ -58,13 +58,11 @@ static MycelTransportErr testWaitRecvFrame(
 			output = mycelTransportRecv(target, buf, buf_cap, out_len, out_src);
 			if (output != MYCEL_TRANSPORT_ERR_WOULD_BLOCK) {
 				done = true;
-			}
-			else {
+			} else {
 				const uint64_t now_ms = testNowMonotonicMs();
 				if (now_ms >= deadline_ms) {
 					done = true;
-				}
-				else {
+				} else {
 					const int remaining = (int)(deadline_ms - now_ms);
 					struct pollfd pfds[2] = {};
 					nfds_t nfds = 1U;
@@ -82,8 +80,7 @@ static MycelTransportErr testWaitRecvFrame(
 					if ((rc < 0) && (errno != EINTR)) {
 						output = MYCEL_TRANSPORT_ERR_IO;
 						done = true;
-					}
-					else if (rc == 0) {
+					} else if (rc == 0) {
 						output = MYCEL_TRANSPORT_ERR_WOULD_BLOCK;
 						done = true;
 					}

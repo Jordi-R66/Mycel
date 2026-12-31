@@ -43,8 +43,7 @@ static bool mockWriteAll(int fd, const uint8_t* buf, size_t len) {
 
 		if (rc > 0) {
 			sent_total += (size_t)rc;
-		}
-		else if ((rc == 0) || (errno != EINTR)) {
+		} else if ((rc == 0) || (errno != EINTR)) {
 			output = false;
 		}
 	}
@@ -61,8 +60,7 @@ static bool mockReadAll(int fd, uint8_t* buf, size_t len) {
 
 		if (rc > 0) {
 			read_total += (size_t)rc;
-		}
-		else if ((rc == 0) || (errno != EINTR)) {
+		} else if ((rc == 0) || (errno != EINTR)) {
 			output = false;
 		}
 	}
@@ -104,8 +102,7 @@ static bool mockHandleRpcStandard(int conn_fd, const MycelIpcHeader* req_hdr, co
 
 	if (req_hdr->op == MYCEL_IPC_OP_HELLO_REQ) {
 		output = mockSendFrame(conn_fd, MYCEL_IPC_OP_HELLO_RESP, MYCEL_OK, nullptr, 0U);
-	}
-	else if (req_hdr->op == MYCEL_IPC_OP_STATUS_REQ) {
+	} else if (req_hdr->op == MYCEL_IPC_OP_STATUS_REQ) {
 		uint8_t st_buf[128] = { 0 };
 		MycelNodeStatus st = { 0 };
 		MycelWireWriter w = { 0 };
@@ -121,8 +118,7 @@ static bool mockHandleRpcStandard(int conn_fd, const MycelIpcHeader* req_hdr, co
 			(mycelIpcEncodeNodeStatus(&w, &st) == MYCEL_IPC_OK)) {
 			output = mockSendFrame(conn_fd, MYCEL_IPC_OP_STATUS_RESP, MYCEL_OK, st_buf, mycelWireWriterLen(&w));
 		}
-	}
-	else if (req_hdr->op == MYCEL_IPC_OP_PEERS_REQ) {
+	} else if (req_hdr->op == MYCEL_IPC_OP_PEERS_REQ) {
 		uint8_t peers_buf[512] = { 0 };
 		MycelPeerInfo peers[2] = { 0 };
 		MycelWireWriter w = { 0 };
@@ -143,8 +139,7 @@ static bool mockHandleRpcStandard(int conn_fd, const MycelIpcHeader* req_hdr, co
 			(mycelIpcEncodePeerList(&w, peers, 2U) == MYCEL_IPC_OK)) {
 			output = mockSendFrame(conn_fd, MYCEL_IPC_OP_PEERS_RESP, MYCEL_OK, peers_buf, mycelWireWriterLen(&w));
 		}
-	}
-	else if (req_hdr->op == MYCEL_IPC_OP_SEND_REQ) {
+	} else if (req_hdr->op == MYCEL_IPC_OP_SEND_REQ) {
 		MycelWireReader r = { 0 };
 		MycelPublicPeerId dest_id = { 0 };
 		const uint8_t* msg_slice = nullptr;
@@ -165,8 +160,7 @@ static bool mockHandleInterleavedEvents(int conn_fd, const MycelIpcHeader* req_h
 
 	if (req_hdr->op == MYCEL_IPC_OP_HELLO_REQ) {
 		output = mockSendFrame(conn_fd, MYCEL_IPC_OP_HELLO_RESP, MYCEL_OK, nullptr, 0U);
-	}
-	else if (req_hdr->op == MYCEL_IPC_OP_STATUS_REQ) {
+	} else if (req_hdr->op == MYCEL_IPC_OP_STATUS_REQ) {
 		const uint8_t ev_data[10] = { 'q', 'u', 'e', 'u', 'e', 'd', '-', 'm', 's', 'g' };
 		uint8_t ev_buf[128] = { 0 };
 		MycelPublicPeerId sender = { 0 };
@@ -193,8 +187,7 @@ static bool mockHandleInterleavedEvents(int conn_fd, const MycelIpcHeader* req_h
 				(mycelIpcEncodeNodeStatus(&st_w, &st) == MYCEL_IPC_OK) &&
 				mockSendFrame(conn_fd, MYCEL_IPC_OP_STATUS_RESP, MYCEL_OK, st_buf, mycelWireWriterLen(&st_w));
 		}
-	}
-	else if (req_hdr->op == MYCEL_IPC_OP_SEND_REQ) {
+	} else if (req_hdr->op == MYCEL_IPC_OP_SEND_REQ) {
 		output = mockSendFrame(conn_fd, MYCEL_IPC_OP_SEND_RESP, MYCEL_OK, nullptr, 0U);
 
 		if (output) {
@@ -247,14 +240,11 @@ static void* mockDaemonThreadMain(void* arg) {
 					if (ctx->mode == MOCK_MODE_DENY_HELLO) {
 						(void)mockSendFrame(conn_fd, MYCEL_IPC_OP_HELLO_RESP, MYCEL_ERR_DENIED, nullptr, 0U);
 						running = false;
-					}
-					else if (ctx->mode == MOCK_MODE_RPC_STANDARD) {
+					} else if (ctx->mode == MOCK_MODE_RPC_STANDARD) {
 						running = mockHandleRpcStandard(conn_fd, &hdr, payload_buf);
-					}
-					else if (ctx->mode == MOCK_MODE_INTERLEAVED_EVENTS) {
+					} else if (ctx->mode == MOCK_MODE_INTERLEAVED_EVENTS) {
 						running = mockHandleInterleavedEvents(conn_fd, &hdr);
-					}
-					else {
+					} else {
 						running = false;
 					}
 				}

@@ -114,8 +114,7 @@ static MycelTransportErr udpOpen(MycelNetIfacePtr iface, const MycelIfaceConfig*
 			sin->sin_port = htons(cfg->port);
 			bind_len = (socklen_t)sizeof(*sin);
 			family = AF_INET;
-		}
-		else {
+		} else {
 			struct in_addr in4 = {};
 			struct in6_addr in6 = {};
 

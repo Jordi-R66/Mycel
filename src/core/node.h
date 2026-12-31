@@ -1,0 +1,189 @@
+#pragma once
+
+#ifndef MYCEL_CORE_NODE_H
+#define MYCEL_CORE_NODE_H 1
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "mycel/types.h"
+#include "common/frame.h"
+#include "core/session.h"
+#include "core/dht.h"
+#include "transport/transport.h"
+
+#pragma region Node constants and errors
+
+/// Default protocol limits, timers, and polling bounds for the core node orchestrator.
+typedef enum mycel_node_const : uint32_t {
+	MYCEL_NODE_DEFAULT_TTL = 8U,                    ///< Default hop limit for multi-hop routed frames
+	MYCEL_NODE_MAX_POLL_BATCH = 64U,                ///< Maximum frames drained per interface per poll call
+	MYCEL_NODE_PING_PAYLOAD_SIZE = 8U,              ///< Random nonce payload length for PING/PONG probes
+	MYCEL_NODE_ACK_PAYLOAD_SIZE = 4U,               ///< Big-Endian acked sequence number payload length for ACK frames
+	MYCEL_NODE_MAX_PENDING_PINGS = 64U,             ///< Maximum concurrent in-flight PING probes tracked for RTT/loss
+	MYCEL_NODE_DEFAULT_PING_TIMEOUT_MS = 3000U,     ///< Default timeout (ms) before an unanswered PING counts as lost
+	MYCEL_NODE_RELAY_CANDIDATE_POOL = 16U           ///< Closest DHT peers evaluated by link cost during next-hop selection
+} MycelNodeConst;
+
+/// Error codes returned by node lifecycle, routing, and I/O orchestration operations.
+typedef enum mycel_node_err : int8_t {
+	MYCEL_NODE_OK = 0,                   ///< Operation succeeded
+	MYCEL_NODE_ERR_NULL = -1,            ///< Null pointer passed as argument
+	MYCEL_NODE_ERR_INVALID_ARG = -2,     ///< Invalid parameter or malformed input
+	MYCEL_NODE_ERR_NOMEM = -3,           ///< Subsystem memory allocation failed
+	MYCEL_NODE_ERR_STATE = -4,           ///< Node is stopped or session is not in a valid state
+	MYCEL_NODE_ERR_CRYPTO = -5,          ///< Underlying cryptographic primitive failed
+	MYCEL_NODE_ERR_SESSION = -6,         ///< Session establishment, sealing, or lookup failed
+	MYCEL_NODE_ERR_DHT = -7,             ///< Routing table or DHT payload codec error
+	MYCEL_NODE_ERR_TRANSPORT = -8,       ///< Network interface open, parse, or send failed
+	MYCEL_NODE_ERR_NO_ROUTE = -9,        ///< No direct session or closer relay candidate available for target
+	MYCEL_NODE_ERR_SELF_PEER = -10,      ///< Operation targeted the local node's own PeerID
+	MYCEL_NODE_ERR_MSG_TOO_LARGE = -11,  ///< Payload exceeds MYCEL_FRAME_HARD_PAYLOAD_MAX
+	MYCEL_NODE_ERR_WOULD_BLOCK = -12,    ///< Transport TX queue is saturated; backpressure recorded
+	MYCEL_NODE_ERR_BUFFER = -13          ///< Output buffer or wire serialization capacity exceeded
+} MycelNodeErr;
+
+#pragma endregion
+
+#pragma region Data structures
+
+/// Event callbacks invoked by MycelNode to decouple core logic from the daemon IPC layer.
+typedef struct mycel_node_callbacks {
+	/// Invoked when an authenticated DATA frame addressed to the local node arrives.
+	void (*on_local_data)(void* user_ctx, const MycelIncomingMsg* msg);
+
+	/// Invoked when a post-quantum session reaches MYCEL_SESSION_ESTABLISHED.
+	void (*on_peer_connected)(void* user_ctx, const MycelPeerId* peer_id, const MycelEndpoint* endpoint);
+
+	/// Invoked when an established peer session is closed or evicted.
+	void (*on_peer_disconnected)(void* user_ctx, const MycelPeerId* peer_id);
+
+	void* user_ctx; ///< Opaque caller-owned context passed back to all callbacks
+} MycelNodeCallbacks, * MycelNodeCallbacksPtr;
+
+/// Configuration parameters used when initializing a MycelNode instance.
+typedef struct mycel_node_config {
+	uint32_t local_caps;           ///< Advertised capability bitmask (0 defaults to RELAY | DHT)
+	size_t max_sessions;           ///< Session table capacity (0 uses MYCEL_SESSION_DEFAULT_MAX_PEERS)
+	uint64_t dht_stale_timeout_ms; ///< DHT inactivity eviction threshold (0 uses default)
+	uint64_t ping_timeout_ms;      ///< PING probe timeout in ms (0 uses default)
+	MycelNodeCallbacks callbacks;  ///< Optional upper-layer event hooks
+} MycelNodeConfig, * MycelNodeConfigPtr;
+
+/// In-flight PING probe entry used to measure RTT and detect probe timeouts.
+typedef struct mycel_pending_ping {
+	bool active;                                     ///< True while awaiting a matching PONG
+	MycelPeerId peer_id;                             ///< Target peer identifier
+	uint8_t token[MYCEL_NODE_PING_PAYLOAD_SIZE];     ///< Random 8-byte correlation token
+	uint64_t sent_ms;                                ///< Monotonic timestamp (ms) when the PING was emitted
+} MycelPendingPing, * MycelPendingPingPtr;
+
+/// Top-level core node aggregating sessions, Kademlia DHT, transports, and telemetry counters.
+typedef struct mycel_node {
+	MycelNodeState state;                                         ///< Current operational state (MycelNodeState)
+	MycelSessionManager sessions;                                 ///< Post-quantum session table and anti-DoS cookies
+	MycelDhtTable dht;                                            ///< Kademlia routing table and passive link metrics
+	MycelTransportManager transport;                              ///< Multi-interface network transport registry
+	MycelNodeCallbacks callbacks;                                 ///< Registered daemon/test callbacks
+	MycelPendingPing pending_pings[MYCEL_NODE_MAX_PENDING_PINGS]; ///< Active RTT/liveness probes
+	uint64_t ping_timeout_ms;                                     ///< Timeout threshold applied during mycelNodeTick
+	uint64_t rx_bytes;                                            ///< Total wire bytes received across all interfaces
+	uint64_t tx_bytes;                                            ///< Total wire bytes transmitted across all interfaces
+	uint64_t relayed_frames;                                      ///< Total multi-hop DATA frames forwarded
+	uint64_t dropped_frames;                                      ///< Total malformed, expired, or unroutable frames dropped
+} MycelNode, * MycelNodePtr;
+
+#define MYCEL_NODE_CALLBACKS_STRUCT_SIZE sizeof(MycelNodeCallbacks)
+#define MYCEL_NODE_CONFIG_STRUCT_SIZE sizeof(MycelNodeConfig)
+#define MYCEL_PENDING_PING_STRUCT_SIZE sizeof(MycelPendingPing)
+#define MYCEL_NODE_STRUCT_SIZE sizeof(MycelNode)
+
+#pragma endregion
+
+#pragma region Node lifecycle and interface management
+
+/// Initializes node with local_identity and optional cfg (defaults applied if cfg is nullptr).
+MycelNodeErr mycelNodeInit(
+	MycelNodePtr node,
+	const MycelIdentityKeyPair* local_identity,
+	const MycelNodeConfig* cfg,
+	uint64_t now_ms
+);
+
+/// Closes all interfaces, scrubs cryptographic state, and resets node to MYCEL_STATE_STOPPED.
+void mycelNodeDestroy(MycelNodePtr node);
+
+/// Attaches and opens a new local network interface described by cfg.
+MycelNodeErr mycelNodeAddIface(
+	MycelNodePtr node,
+	const MycelIfaceConfig* cfg,
+	MycelNetIfacePtr* out_iface
+);
+
+/// Closes and detaches the local network interface identified by iface_id.
+MycelNodeErr mycelNodeRemoveIface(MycelNodePtr node, uint16_t iface_id);
+
+#pragma endregion
+
+#pragma region Peer operations, routing and event processing
+
+/// Parses endpoint_str on iface_id and initiates a post-quantum handshake with the remote peer.
+MycelNodeErr mycelNodeConnectEndpoint(
+	MycelNodePtr node,
+	uint16_t iface_id,
+	const char* endpoint_str,
+	uint64_t now_ms
+);
+
+/// Closes any active session with peer_id and notifies on_peer_disconnected if it was established.
+MycelNodeErr mycelNodeDisconnectPeer(MycelNodePtr node, const MycelPeerId* peer_id);
+
+/// Sends an application DATA payload to dest_id directly or via the lowest-cost closer relay peer.
+MycelNodeErr mycelNodeSendData(
+	MycelNodePtr node,
+	const MycelPeerId* dest_id,
+	const uint8_t* payload,
+	size_t payload_len,
+	uint64_t now_ms
+);
+
+/// Emits an authenticated PING probe to peer_id and records it for RTT/loss measurement.
+MycelNodeErr mycelNodeSendPing(MycelNodePtr node, const MycelPeerId* peer_id, uint64_t now_ms);
+
+/// Sends an authenticated FIND_NODE query for target_id to an established peer_id.
+MycelNodeErr mycelNodeSendFindNode(
+	MycelNodePtr node,
+	const MycelPeerId* peer_id,
+	const MycelPeerId* target_id,
+	uint64_t now_ms
+);
+
+/// Drains up to MYCEL_NODE_MAX_POLL_BATCH frames from iface_id, handling handshakes, control, delivery, and relaying.
+MycelNodeErr mycelNodePollIface(
+	MycelNodePtr node,
+	uint16_t iface_id,
+	uint64_t now_ms,
+	size_t* out_processed
+);
+
+/// Runs periodic maintenance: cookie rotation, handshake expiry, stale DHT eviction, and PING timeouts.
+void mycelNodeTick(MycelNodePtr node, uint64_t now_ms);
+
+#pragma endregion
+
+#pragma region Status and IPC inspection helpers
+
+/// Populates a public MycelNodeStatus snapshot for IPC status responses.
+MycelNodeErr mycelNodeGetStatus(const MycelNode* node, MycelNodeStatusPtr out_status);
+
+/// Exports up to max_peers currently established peers into out_peers for IPC peer listings.
+MycelNodeErr mycelNodeExportPeers(
+	const MycelNode* node,
+	MycelPeerInfoPtr out_peers,
+	size_t max_peers,
+	size_t* out_count
+);
+
+#pragma endregion
+
+#endif

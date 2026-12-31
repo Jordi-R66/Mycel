@@ -257,4 +257,27 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME dht_routing COMMAND test_dht)
+
+	add_executable(test_node
+		$<TARGET_OBJECTS:mycel_common>
+		src/core/crypto.c
+		src/core/session.c
+		src/core/dht.c
+		src/core/node.c
+		src/transport/transport.c
+		src/transport/udp.c
+		src/transport/tcp.c
+		tests/test_node.c
+	)
+	target_include_directories(test_node
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_node
+		PRIVATE
+			OpenSSL::Crypto
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME node_orchestration COMMAND test_node)
 endif()

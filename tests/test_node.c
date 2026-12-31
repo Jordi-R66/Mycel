@@ -351,10 +351,10 @@ static void testNodeFindNodeAndHeterogeneousMultiHopRelay(void** state) {
 		(int)mycelNodeSendData(&alice, &ids[charlie_idx].peer_id, relayed_msg, sizeof(relayed_msg), t0 + 100ULL),
 		(int)MYCEL_NODE_OK
 	);
-	testPumpNodes(nodes, 3U, t0 + 120ULL, 16);
+	testPumpNodes(nodes, 3U, t0 + 120ULL, 24);
 
 	assert_int_equal((uintmax_t)bob_sink.msg_count, (uintmax_t)0U);
-	assert_int_equal((uintmax_t)bob.relayed_frames, (uintmax_t)1ULL);
+	assert_int_equal((uintmax_t)bob.relayed_frames, (uintmax_t)5ULL);
 	assert_int_equal((uintmax_t)charlie_sink.msg_count, (uintmax_t)1U);
 	assert_int_equal((uintmax_t)charlie_sink.last_payload_len, (uintmax_t)sizeof(relayed_msg));
 	assert_memory_equal(charlie_sink.last_payload, relayed_msg, sizeof(relayed_msg));

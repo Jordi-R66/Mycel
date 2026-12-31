@@ -22,7 +22,13 @@ typedef enum mycel_node_const : uint32_t {
 	MYCEL_NODE_ACK_PAYLOAD_SIZE = 4U,               ///< Big-Endian acked sequence number payload length for ACK frames
 	MYCEL_NODE_MAX_PENDING_PINGS = 64U,             ///< Maximum concurrent in-flight PING probes tracked for RTT/loss
 	MYCEL_NODE_DEFAULT_PING_TIMEOUT_MS = 3000U,     ///< Default timeout (ms) before an unanswered PING counts as lost
-	MYCEL_NODE_RELAY_CANDIDATE_POOL = 16U           ///< Closest DHT peers evaluated by link cost during next-hop selection
+	MYCEL_NODE_RELAY_CANDIDATE_POOL = 16U,          ///< Closest DHT peers evaluated by link cost during next-hop selection
+	MYCEL_NODE_MAX_PENDING_E2E = 16U,               ///< Maximum queued application payloads awaiting E2E session setup
+	MYCEL_NODE_DEFAULT_E2E_QUEUE_TIMEOUT_MS = 5000U,///< Timeout (ms) before queued E2E payloads are dropped
+	MYCEL_NODE_E2E_MAX_PAYLOAD_SIZE =
+		MYCEL_FRAME_HARD_PAYLOAD_MAX -
+		MYCEL_FRAME_BASE_HDR_SIZE -
+		MYCEL_AUTH_TAG_SIZE                         ///< Maximum application payload size after E2E header and AEAD tag
 } MycelNodeConst;
 
 /// Error codes returned by node lifecycle, routing, and I/O orchestration operations.
@@ -38,7 +44,7 @@ typedef enum mycel_node_err : int8_t {
 	MYCEL_NODE_ERR_TRANSPORT = -8,       ///< Network interface open, parse, or send failed
 	MYCEL_NODE_ERR_NO_ROUTE = -9,        ///< No direct session or closer relay candidate available for target
 	MYCEL_NODE_ERR_SELF_PEER = -10,      ///< Operation targeted the local node's own PeerID
-	MYCEL_NODE_ERR_MSG_TOO_LARGE = -11,  ///< Payload exceeds MYCEL_FRAME_HARD_PAYLOAD_MAX
+	MYCEL_NODE_ERR_MSG_TOO_LARGE = -11,  ///< Payload exceeds MYCEL_NODE_E2E_MAX_PAYLOAD_SIZE
 	MYCEL_NODE_ERR_WOULD_BLOCK = -12,    ///< Transport TX queue is saturated; backpressure recorded
 	MYCEL_NODE_ERR_BUFFER = -13          ///< Output buffer or wire serialization capacity exceeded
 } MycelNodeErr;
@@ -49,13 +55,13 @@ typedef enum mycel_node_err : int8_t {
 
 /// Event callbacks invoked by MycelNode to decouple core logic from the daemon IPC layer.
 typedef struct mycel_node_callbacks {
-	/// Invoked when an authenticated DATA frame addressed to the local node arrives.
+	/// Invoked when an E2E-authenticated DATA frame addressed to the local node arrives.
 	void (*on_local_data)(void* user_ctx, const MycelIncomingMsg* msg);
 
-	/// Invoked when a post-quantum session reaches MYCEL_SESSION_ESTABLISHED.
+	/// Invoked when a post-quantum link session reaches MYCEL_SESSION_ESTABLISHED.
 	void (*on_peer_connected)(void* user_ctx, const MycelPeerId* peer_id, const MycelEndpoint* endpoint);
 
-	/// Invoked when an established peer session is closed or evicted.
+	/// Invoked when an established peer link session is closed or evicted.
 	void (*on_peer_disconnected)(void* user_ctx, const MycelPeerId* peer_id);
 
 	void* user_ctx; ///< Opaque caller-owned context passed back to all callbacks
@@ -78,15 +84,27 @@ typedef struct mycel_pending_ping {
 	uint64_t sent_ms;                                ///< Monotonic timestamp (ms) when the PING was emitted
 } MycelPendingPing, * MycelPendingPingPtr;
 
-/// Top-level core node aggregating sessions, Kademlia DHT, transports, and telemetry counters.
+/// Queued application payload waiting for an E2E post-quantum session to complete.
+typedef struct mycel_pending_e2e {
+	bool active;             ///< True while waiting for the E2E handshake to finish
+	MycelPeerId dest_id;     ///< Final destination PeerID
+	uint64_t queued_ms;      ///< Monotonic timestamp (ms) when the payload was queued
+	uint8_t* payload;        ///< Heap-allocated copy of the plaintext application payload
+	size_t payload_len;      ///< Length of payload in bytes
+} MycelPendingE2e, * MycelPendingE2ePtr;
+
+/// Top-level core node aggregating link/E2E sessions, Kademlia DHT, transports, and telemetry counters.
 typedef struct mycel_node {
 	MycelNodeState state;                                         ///< Current operational state (MycelNodeState)
-	MycelSessionManager sessions;                                 ///< Post-quantum session table and anti-DoS cookies
+	MycelSessionManager sessions;                                 ///< Hop-by-hop link session table and anti-DoS cookies
+	MycelSessionManager e2e_sessions;                             ///< End-to-end node-to-node session table
 	MycelDhtTable dht;                                            ///< Kademlia routing table and passive link metrics
 	MycelTransportManager transport;                              ///< Multi-interface network transport registry
 	MycelNodeCallbacks callbacks;                                 ///< Registered daemon/test callbacks
 	MycelPendingPing pending_pings[MYCEL_NODE_MAX_PENDING_PINGS]; ///< Active RTT/liveness probes
+	MycelPendingE2e pending_e2e[MYCEL_NODE_MAX_PENDING_E2E];      ///< Payloads queued during E2E handshake
 	uint64_t ping_timeout_ms;                                     ///< Timeout threshold applied during mycelNodeTick
+	uint64_t e2e_queue_timeout_ms;                                ///< Expiry threshold for queued E2E payloads
 	uint64_t rx_bytes;                                            ///< Total wire bytes received across all interfaces
 	uint64_t tx_bytes;                                            ///< Total wire bytes transmitted across all interfaces
 	uint64_t relayed_frames;                                      ///< Total multi-hop DATA frames forwarded
@@ -96,6 +114,7 @@ typedef struct mycel_node {
 #define MYCEL_NODE_CALLBACKS_STRUCT_SIZE sizeof(MycelNodeCallbacks)
 #define MYCEL_NODE_CONFIG_STRUCT_SIZE sizeof(MycelNodeConfig)
 #define MYCEL_PENDING_PING_STRUCT_SIZE sizeof(MycelPendingPing)
+#define MYCEL_PENDING_E2E_STRUCT_SIZE sizeof(MycelPendingE2e)
 #define MYCEL_NODE_STRUCT_SIZE sizeof(MycelNode)
 
 #pragma endregion
@@ -110,7 +129,7 @@ MycelNodeErr mycelNodeInit(
 	uint64_t now_ms
 );
 
-/// Closes all interfaces, scrubs cryptographic state, and resets node to MYCEL_STATE_STOPPED.
+/// Closes all interfaces, frees queued E2E payloads, scrubs cryptographic state, and resets node to MYCEL_STATE_STOPPED.
 void mycelNodeDestroy(MycelNodePtr node);
 
 /// Attaches and opens a new local network interface described by cfg.
@@ -127,7 +146,7 @@ MycelNodeErr mycelNodeRemoveIface(MycelNodePtr node, uint16_t iface_id);
 
 #pragma region Peer operations, routing and event processing
 
-/// Parses endpoint_str on iface_id and initiates a post-quantum handshake with the remote peer.
+/// Parses endpoint_str on iface_id and initiates a post-quantum link handshake with the remote peer.
 MycelNodeErr mycelNodeConnectEndpoint(
 	MycelNodePtr node,
 	uint16_t iface_id,
@@ -135,10 +154,11 @@ MycelNodeErr mycelNodeConnectEndpoint(
 	uint64_t now_ms
 );
 
-/// Closes any active session with peer_id and notifies on_peer_disconnected if it was established.
+/// Closes any active link session with peer_id and notifies on_peer_disconnected if it was established.
 MycelNodeErr mycelNodeDisconnectPeer(MycelNodePtr node, const MycelPeerId* peer_id);
 
-/// Sends an application DATA payload to dest_id directly or via the lowest-cost closer relay peer.
+/// Sends an E2E-encrypted application DATA payload to dest_id directly or via the lowest-cost closer relay peer.
+/// If no E2E session exists yet, initiates the E2E handshake and queues the payload until established.
 MycelNodeErr mycelNodeSendData(
 	MycelNodePtr node,
 	const MycelPeerId* dest_id,
@@ -158,7 +178,7 @@ MycelNodeErr mycelNodeSendFindNode(
 	uint64_t now_ms
 );
 
-/// Drains up to MYCEL_NODE_MAX_POLL_BATCH frames from iface_id, handling handshakes, control, delivery, and relaying.
+/// Drains up to MYCEL_NODE_MAX_POLL_BATCH frames from iface_id, handling handshakes, control, E2E delivery, and relaying.
 MycelNodeErr mycelNodePollIface(
 	MycelNodePtr node,
 	uint16_t iface_id,
@@ -166,7 +186,7 @@ MycelNodeErr mycelNodePollIface(
 	size_t* out_processed
 );
 
-/// Runs periodic maintenance: cookie rotation, handshake expiry, stale DHT eviction, and PING timeouts.
+/// Runs periodic maintenance: cookie rotation, link/E2E handshake expiry, stale DHT eviction, E2E queue expiry, and PING timeouts.
 void mycelNodeTick(MycelNodePtr node, uint64_t now_ms);
 
 #pragma endregion

@@ -1,5 +1,6 @@
 #include "core/node.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #pragma region Internal helpers
@@ -40,6 +41,70 @@ static MycelNetIfacePtr mycelNodeFindIfaceByProtocol(MycelNodePtr node, uint8_t 
 	}
 
 	return found;
+}
+
+static bool mycelNodeBuildE2eEndpoint(const MycelPeerId* peer_id, MycelEndpointPtr out_ep) {
+	bool ok = false;
+
+	if ((peer_id != nullptr) && (out_ep != nullptr) && (!mycelPeerIdIsZero(peer_id))) {
+		memset(out_ep, 0, sizeof(*out_ep));
+		out_ep->iface_id = 0U;
+		out_ep->transport = (uint8_t)MYCEL_TRANSPORT_UNKNOWN;
+		out_ep->addr_len = (uint8_t)MYCEL_PEER_ID_SIZE;
+		memcpy(out_ep->addr, peer_id->bytes, (size_t)MYCEL_PEER_ID_SIZE);
+		ok = (mycelTransportComputeAddrHash(out_ep) == MYCEL_TRANSPORT_OK);
+	}
+
+	return ok;
+}
+
+static void mycelNodeClearPendingE2eSlot(MycelPendingE2ePtr slot) {
+	if (slot != nullptr) {
+		free(slot->payload);
+		memset(slot, 0, sizeof(*slot));
+	}
+}
+
+static MycelNodeErr mycelNodeQueuePendingE2e(
+	MycelNodePtr node,
+	const MycelPeerId* dest_id,
+	const uint8_t* payload,
+	size_t payload_len,
+	uint64_t now_ms
+) {
+	MycelNodeErr output = MYCEL_NODE_ERR_NULL;
+
+	if ((node != nullptr) && (dest_id != nullptr) && ((payload_len == 0U) || (payload != nullptr))) {
+		MycelPendingE2ePtr slot = nullptr;
+
+		for (size_t i = 0U; (i < (size_t)MYCEL_NODE_MAX_PENDING_E2E) && (slot == nullptr); i++) {
+			if (!node->pending_e2e[i].active) {
+				slot = &node->pending_e2e[i];
+			}
+		}
+
+		output = (slot != nullptr) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_BUFFER;
+
+		uint8_t* copy = nullptr;
+
+		if ((output == MYCEL_NODE_OK) && (payload_len > 0U)) {
+			copy = (uint8_t*)malloc(payload_len);
+			output = (copy != nullptr) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_NOMEM;
+			if (output == MYCEL_NODE_OK) {
+				memcpy(copy, payload, payload_len);
+			}
+		}
+
+		if (output == MYCEL_NODE_OK) {
+			slot->active = true;
+			slot->dest_id = *dest_id;
+			slot->queued_ms = now_ms;
+			slot->payload = copy;
+			slot->payload_len = payload_len;
+		}
+	}
+
+	return output;
 }
 
 static MycelNodeErr mycelNodeSendWire(
@@ -217,6 +282,122 @@ static MycelSessionPtr mycelNodeSelectNextHop(
 	}
 
 	return selected;
+}
+
+static MycelNodeErr mycelNodeSendOuterData(
+	MycelNodePtr node,
+	const MycelPeerId* dest_id,
+	const uint8_t* inner_wire,
+	size_t inner_len,
+	uint64_t now_ms
+) {
+	MycelNodeErr output = MYCEL_NODE_ERR_NULL;
+
+	if ((node != nullptr) && (dest_id != nullptr) && (inner_wire != nullptr)) {
+		MycelSessionPtr next_hop = mycelNodeSelectNextHop(node, dest_id, nullptr, now_ms);
+		output = (next_hop != nullptr) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_NO_ROUTE;
+
+		if (output == MYCEL_NODE_OK) {
+			const bool is_direct = mycelPeerIdEquals(&next_hop->remote_peer_id, dest_id);
+
+			if (is_direct) {
+				output = mycelNodeSealAndSend(
+					node,
+					next_hop,
+					MYCEL_FRAME_DATA,
+					(uint8_t)MYCEL_FLAG_DIRECT,
+					1U,
+					nullptr,
+					inner_wire,
+					inner_len,
+					now_ms
+				);
+			} else {
+				const MycelRoutingBlock routes = {
+					.dest_peer_id = *dest_id,
+					.src_peer_id = node->sessions.local_identity.peer_id
+				};
+				output = mycelNodeSealAndSend(
+					node,
+					next_hop,
+					MYCEL_FRAME_DATA,
+					(uint8_t)MYCEL_FLAG_NONE,
+					(uint8_t)MYCEL_NODE_DEFAULT_TTL,
+					&routes,
+					inner_wire,
+					inner_len,
+					now_ms
+				);
+			}
+		}
+	}
+
+	return output;
+}
+
+static MycelNodeErr mycelNodeSealAndSendE2e(
+	MycelNodePtr node,
+	MycelSessionPtr e2e_session,
+	const MycelPeerId* dest_id,
+	const uint8_t* payload,
+	size_t payload_len,
+	uint64_t now_ms
+) {
+	MycelNodeErr output = MYCEL_NODE_ERR_NULL;
+
+	if ((node != nullptr) && (e2e_session != nullptr) && (dest_id != nullptr)) {
+		uint8_t inner_wire[MYCEL_FRAME_HARD_PAYLOAD_MAX] = {};
+		size_t inner_len = 0U;
+
+		const MycelSessionErr s_err = mycelSessionSealFrame(
+			e2e_session,
+			MYCEL_FRAME_DATA,
+			(uint8_t)MYCEL_FLAG_DIRECT,
+			1U,
+			nullptr,
+			payload,
+			payload_len,
+			inner_wire,
+			sizeof(inner_wire),
+			&inner_len
+		);
+
+		if (s_err == MYCEL_SESSION_OK) {
+			output = mycelNodeSendOuterData(node, dest_id, inner_wire, inner_len, now_ms);
+		} else if (s_err == MYCEL_SESSION_ERR_BUFFER) {
+			output = MYCEL_NODE_ERR_MSG_TOO_LARGE;
+		} else {
+			output = MYCEL_NODE_ERR_SESSION;
+		}
+	}
+
+	return output;
+}
+
+static void mycelNodeFlushPendingE2e(
+	MycelNodePtr node,
+	MycelSessionPtr e2e_session,
+	uint64_t now_ms
+) {
+	if ((node != nullptr) && (e2e_session != nullptr) && (e2e_session->state == MYCEL_SESSION_ESTABLISHED)) {
+		for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_PENDING_E2E; i++) {
+			MycelPendingE2ePtr slot = &node->pending_e2e[i];
+			if (slot->active && mycelPeerIdEquals(&slot->dest_id, &e2e_session->remote_peer_id)) {
+				const MycelNodeErr send_err = mycelNodeSealAndSendE2e(
+					node,
+					e2e_session,
+					&slot->dest_id,
+					slot->payload,
+					slot->payload_len,
+					now_ms
+				);
+				if (send_err != MYCEL_NODE_OK) {
+					node->dropped_frames++;
+				}
+				mycelNodeClearPendingE2eSlot(slot);
+			}
+		}
+	}
 }
 
 static void mycelNodeHandlePingFrame(
@@ -401,7 +582,7 @@ static void mycelNodeHandleFindNodeRespFrame(
 
 static void mycelNodeHandleDataFrame(
 	MycelNodePtr node,
-	const MycelSession* session,
+	MycelSessionPtr session,
 	const MycelFrame* frame,
 	uint64_t now_ms
 ) {
@@ -413,14 +594,75 @@ static void mycelNodeHandleDataFrame(
 
 		if (is_local_dest) {
 			const MycelPeerId* src_id = is_direct ? &session->remote_peer_id : &frame->header.addresses.src_peer_id;
-			if (!mycelPeerIdIsZero(src_id)) {
-				if (node->callbacks.on_local_data != nullptr) {
-					MycelIncomingMsg msg = {};
-					memcpy(msg.sender_id.bytes, src_id->bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
-					msg.payload = frame->payload;
-					msg.payload_len = (size_t)frame->header.payload_len;
-					msg.timestamp_ms = now_ms;
-					node->callbacks.on_local_data(node->callbacks.user_ctx, &msg);
+			MycelEndpoint virt_ep = {};
+
+			if ((frame->payload != nullptr) &&
+				(frame->header.payload_len > 0U) &&
+				mycelNodeBuildE2eEndpoint(src_id, &virt_ep)) {
+				uint8_t inner_buf[MYCEL_FRAME_HARD_PAYLOAD_MAX] = {};
+				uint8_t reply_buf[MYCEL_FRAME_HARD_PAYLOAD_MAX] = {};
+				MycelSessionRxResult e2e_res = {};
+
+				memcpy(inner_buf, frame->payload, (size_t)frame->header.payload_len);
+
+				const MycelSessionErr s_err = mycelSessionProcessIncoming(
+					&node->e2e_sessions,
+					&virt_ep,
+					inner_buf,
+					(size_t)frame->header.payload_len,
+					now_ms,
+					reply_buf,
+					sizeof(reply_buf),
+					&e2e_res
+				);
+
+				if (s_err != MYCEL_SESSION_OK) {
+					node->dropped_frames++;
+				} else if (e2e_res.action == MYCEL_SESSION_ACTION_SEND_REPLY) {
+					MycelNodeErr reply_err = mycelNodeSendOuterData(node, src_id, reply_buf, e2e_res.reply_len, now_ms);
+
+					if ((reply_err == MYCEL_NODE_ERR_NO_ROUTE) && (!is_direct)) {
+						const MycelRoutingBlock rev_routes = {
+							.dest_peer_id = *src_id,
+							.src_peer_id = node->sessions.local_identity.peer_id
+						};
+						reply_err = mycelNodeSealAndSend(
+							node,
+							session,
+							MYCEL_FRAME_DATA,
+							(uint8_t)MYCEL_FLAG_NONE,
+							(uint8_t)MYCEL_NODE_DEFAULT_TTL,
+							&rev_routes,
+							reply_buf,
+							e2e_res.reply_len,
+							now_ms
+						);
+					}
+
+					if ((reply_err == MYCEL_NODE_OK) &&
+						(e2e_res.session != nullptr) &&
+						(e2e_res.session->state == MYCEL_SESSION_ESTABLISHED)) {
+						mycelNodeFlushPendingE2e(node, e2e_res.session, now_ms);
+					}
+				} else if (e2e_res.action == MYCEL_SESSION_ACTION_HANDSHAKE_ESTABLISHED) {
+					mycelNodeFlushPendingE2e(node, e2e_res.session, now_ms);
+				} else if (e2e_res.action == MYCEL_SESSION_ACTION_DELIVER_FRAME) {
+					const bool auth_src_ok = (e2e_res.session != nullptr) &&
+						mycelPeerIdEquals(&e2e_res.session->remote_peer_id, src_id) &&
+						(e2e_res.frame.header.type == MYCEL_FRAME_DATA);
+
+					if (auth_src_ok) {
+						if (node->callbacks.on_local_data != nullptr) {
+							MycelIncomingMsg msg = {};
+							memcpy(msg.sender_id.bytes, e2e_res.session->remote_peer_id.bytes, (size_t)MYCEL_PUBLIC_PEER_ID_SIZE);
+							msg.payload = e2e_res.frame.payload;
+							msg.payload_len = (size_t)e2e_res.frame.header.payload_len;
+							msg.timestamp_ms = now_ms;
+							node->callbacks.on_local_data(node->callbacks.user_ctx, &msg);
+						}
+					} else {
+						node->dropped_frames++;
+					}
 				}
 			} else {
 				node->dropped_frames++;
@@ -548,6 +790,7 @@ MycelNodeErr mycelNodeInit(
 		node->ping_timeout_ms = ((cfg != nullptr) && (cfg->ping_timeout_ms > 0ULL))
 			? cfg->ping_timeout_ms
 			: (uint64_t)MYCEL_NODE_DEFAULT_PING_TIMEOUT_MS;
+		node->e2e_queue_timeout_ms = (uint64_t)MYCEL_NODE_DEFAULT_E2E_QUEUE_TIMEOUT_MS;
 		if (cfg != nullptr) {
 			node->callbacks = cfg->callbacks;
 		}
@@ -560,6 +803,17 @@ MycelNodeErr mycelNodeInit(
 			now_ms
 		);
 		output = (s_err == MYCEL_SESSION_OK) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_SESSION;
+
+		if (output == MYCEL_NODE_OK) {
+			const MycelSessionErr e2e_err = mycelSessionManagerInit(
+				&node->e2e_sessions,
+				local_identity,
+				caps,
+				max_sessions,
+				now_ms
+			);
+			output = (e2e_err == MYCEL_SESSION_OK) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_SESSION;
+		}
 
 		if (output == MYCEL_NODE_OK) {
 			const MycelDhtErr d_err = mycelDhtInit(&node->dht, &local_identity->peer_id, stale_ms);
@@ -576,6 +830,7 @@ MycelNodeErr mycelNodeInit(
 		} else {
 			mycelTransportManagerDestroy(&node->transport);
 			mycelDhtDestroy(&node->dht);
+			mycelSessionManagerDestroy(&node->e2e_sessions);
 			mycelSessionManagerDestroy(&node->sessions);
 			memset(node, 0, sizeof(*node));
 			node->state = MYCEL_STATE_STOPPED;
@@ -587,8 +842,12 @@ MycelNodeErr mycelNodeInit(
 
 void mycelNodeDestroy(MycelNodePtr node) {
 	if (node != nullptr) {
+		for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_PENDING_E2E; i++) {
+			mycelNodeClearPendingE2eSlot(&node->pending_e2e[i]);
+		}
 		mycelTransportManagerDestroy(&node->transport);
 		mycelDhtDestroy(&node->dht);
+		mycelSessionManagerDestroy(&node->e2e_sessions);
 		mycelSessionManagerDestroy(&node->sessions);
 		memset(node, 0, sizeof(*node));
 		node->state = MYCEL_STATE_STOPPED;
@@ -755,45 +1014,49 @@ MycelNodeErr mycelNodeSendData(
 			output = MYCEL_NODE_ERR_SELF_PEER;
 		}
 
-		if ((output == MYCEL_NODE_OK) && (payload_len > (size_t)MYCEL_FRAME_HARD_PAYLOAD_MAX)) {
+		if ((output == MYCEL_NODE_OK) && (payload_len > (size_t)MYCEL_NODE_E2E_MAX_PAYLOAD_SIZE)) {
 			output = MYCEL_NODE_ERR_MSG_TOO_LARGE;
 		}
 
 		if (output == MYCEL_NODE_OK) {
 			MycelSessionPtr next_hop = mycelNodeSelectNextHop(node, dest_id, nullptr, now_ms);
 			output = (next_hop != nullptr) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_NO_ROUTE;
+		}
 
-			if (output == MYCEL_NODE_OK) {
-				const bool is_direct = mycelPeerIdEquals(&next_hop->remote_peer_id, dest_id);
+		if (output == MYCEL_NODE_OK) {
+			MycelSessionPtr e2e = mycelSessionFindByPeerId(&node->e2e_sessions, dest_id);
 
-				if (is_direct) {
-					output = mycelNodeSealAndSend(
-						node,
-						next_hop,
-						MYCEL_FRAME_DATA,
-						(uint8_t)MYCEL_FLAG_DIRECT,
-						1U,
-						nullptr,
-						payload,
-						payload_len,
-						now_ms
-					);
-				} else {
-					const MycelRoutingBlock routes = {
-						.dest_peer_id = *dest_id,
-						.src_peer_id = node->sessions.local_identity.peer_id
-					};
-					output = mycelNodeSealAndSend(
-						node,
-						next_hop,
-						MYCEL_FRAME_DATA,
-						(uint8_t)MYCEL_FLAG_NONE,
-						(uint8_t)MYCEL_NODE_DEFAULT_TTL,
-						&routes,
-						payload,
-						payload_len,
-						now_ms
-					);
+			if ((e2e != nullptr) && (e2e->state == MYCEL_SESSION_ESTABLISHED)) {
+				output = mycelNodeSealAndSendE2e(node, e2e, dest_id, payload, payload_len, now_ms);
+			} else {
+				MycelEndpoint virt_ep = {};
+				const bool ep_ok = mycelNodeBuildE2eEndpoint(dest_id, &virt_ep);
+				output = ep_ok ? MYCEL_NODE_OK : MYCEL_NODE_ERR_CRYPTO;
+
+				if (output == MYCEL_NODE_OK) {
+					MycelSessionPtr pending_hs = mycelSessionFindByEndpoint(&node->e2e_sessions, &virt_ep);
+
+					if (pending_hs == nullptr) {
+						uint8_t hs_wire[MYCEL_FRAME_HARD_PAYLOAD_MAX] = {};
+						size_t hs_len = 0U;
+						const MycelSessionErr s_err = mycelSessionInitiate(
+							&node->e2e_sessions,
+							&virt_ep,
+							now_ms,
+							hs_wire,
+							sizeof(hs_wire),
+							&hs_len
+						);
+						output = (s_err == MYCEL_SESSION_OK) ? MYCEL_NODE_OK : MYCEL_NODE_ERR_SESSION;
+
+						if (output == MYCEL_NODE_OK) {
+							output = mycelNodeSendOuterData(node, dest_id, hs_wire, hs_len, now_ms);
+						}
+					}
+				}
+
+				if (output == MYCEL_NODE_OK) {
+					output = mycelNodeQueuePendingE2e(node, dest_id, payload, payload_len, now_ms);
 				}
 			}
 		}
@@ -1015,7 +1278,18 @@ MycelNodeErr mycelNodePollIface(
 void mycelNodeTick(MycelNodePtr node, uint64_t now_ms) {
 	if (mycelNodeIsOperational(node)) {
 		mycelSessionManagerTick(&node->sessions, now_ms);
+		mycelSessionManagerTick(&node->e2e_sessions, now_ms);
 		(void)mycelDhtEvictStale(&node->dht, now_ms);
+
+		for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_PENDING_E2E; i++) {
+			MycelPendingE2ePtr slot = &node->pending_e2e[i];
+			if (slot->active &&
+				(now_ms >= slot->queued_ms) &&
+				((now_ms - slot->queued_ms) >= node->e2e_queue_timeout_ms)) {
+				mycelNodeClearPendingE2eSlot(slot);
+				node->dropped_frames++;
+			}
+		}
 
 		for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_PENDING_PINGS; i++) {
 			MycelPendingPingPtr ping = &node->pending_pings[i];

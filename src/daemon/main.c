@@ -1,0 +1,421 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "core/crypto.h"
+#include "core/node.h"
+#include "daemon/loop.h"
+#include "daemon/privs.h"
+
+#pragma region CLI and identity constants
+
+typedef enum mycel_main_const : uint32_t {
+	MYCEL_MAIN_MAX_LISTEN_SPECS = 16U,
+	MYCEL_MAIN_MAX_BOOTSTRAP_PEERS = 32U,
+	MYCEL_MAIN_ID_FILE_MAGIC = 0x4D594944U,
+	MYCEL_MAIN_ID_FILE_VERSION = 1U
+} MycelMainConst;
+
+typedef struct mycel_daemon_cli {
+	const char* ipc_socket;
+	const char* key_file;
+	const char* drop_user;
+	const char* drop_group;
+	uint32_t tick_ms;
+	const char* listen_specs[MYCEL_MAIN_MAX_LISTEN_SPECS];
+	size_t listen_count;
+	const char* bootstrap_peers[MYCEL_MAIN_MAX_BOOTSTRAP_PEERS];
+	size_t bootstrap_count;
+	bool show_help;
+} MycelDaemonCli, * MycelDaemonCliPtr;
+
+typedef struct mycel_id_file_hdr {
+	uint32_t magic;
+	uint32_t version;
+} MycelIdFileHdr;
+
+#pragma endregion
+
+#pragma region Internal helpers
+
+static uint64_t daemonNowMs(void) {
+	struct timespec ts = {};
+	uint64_t now_ms = 0ULL;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+		now_ms = ((uint64_t)ts.tv_sec * 1000ULL) + ((uint64_t)ts.tv_nsec / 1000000ULL);
+	}
+
+	return now_ms;
+}
+
+static void daemonPrintUsage(const char* prog) {
+	fprintf(
+		stderr,
+		"Usage: %s [options]\n"
+		"  -s <path>   IPC Unix socket path (default: /tmp/myceld.sock)\n"
+		"  -k <path>   Identity key file path (load or generate with 0600)\n"
+		"  -l <spec>   Listen interface: udp://[ifname@]<ip>:<port> or tcp://[ifname@]<ip>:<port>\n"
+		"  -p <spec>   Bootstrap peer endpoint (repeatable, e.g. udp://127.0.0.1:7778)\n"
+		"  -u <user>   Drop privileges to user after opening interfaces\n"
+		"  -g <group>  Drop privileges to group after opening interfaces\n"
+		"  -t <ms>     Tick interval in ms (default: 250)\n"
+		"  -h          Show this help\n",
+		(prog != nullptr) ? prog : "myceld"
+	);
+}
+
+static void daemonPrintPeerIdHex(const MycelPeerId* id) {
+	if (id != nullptr) {
+		for (size_t i = 0U; i < (size_t)MYCEL_PEER_ID_SIZE; i++) {
+			fprintf(stdout, "%02x", id->bytes[i]);
+		}
+	}
+}
+
+static bool daemonParsePort(const char* str, uint16_t* out_port) {
+	bool ok = false;
+
+	if ((str != nullptr) && (out_port != nullptr) && (str[0] != '\0')) {
+		uint32_t acc = 0U;
+		bool valid = true;
+
+		for (size_t i = 0U; (str[i] != '\0') && valid; i++) {
+			if ((str[i] >= '0') && (str[i] <= '9')) {
+				acc = (acc * 10U) + (uint32_t)(str[i] - '0');
+				if (acc > 65535U) {
+					valid = false;
+				}
+			} else {
+				valid = false;
+			}
+		}
+
+		if (valid) {
+			*out_port = (uint16_t)acc;
+			ok = true;
+		}
+	}
+
+	return ok;
+}
+
+static bool daemonParseListenSpec(const char* spec, MycelIfaceConfigPtr out_cfg) {
+	bool ok = false;
+
+	if ((spec != nullptr) && (out_cfg != nullptr)) {
+		memset(out_cfg, 0, sizeof(*out_cfg));
+		const char* cursor = nullptr;
+
+		if (strncmp(spec, "udp://", 6U) == 0) {
+			out_cfg->protocol = MYCEL_TRANSPORT_UDP;
+			cursor = spec + 6U;
+		} else if (strncmp(spec, "tcp://", 6U) == 0) {
+			out_cfg->protocol = MYCEL_TRANSPORT_TCP;
+			cursor = spec + 6U;
+		}
+
+		if (cursor != nullptr) {
+			const char* at = strchr(cursor, '@');
+			bool ifname_ok = true;
+
+			if (at != nullptr) {
+				const size_t iflen = (size_t)(at - cursor);
+				if ((iflen > 0U) && (iflen < (size_t)MYCEL_TRANSPORT_MAX_IFNAME_LEN)) {
+					memcpy(out_cfg->ifname, cursor, iflen);
+					out_cfg->ifname[iflen] = '\0';
+					cursor = at + 1;
+				} else {
+					ifname_ok = false;
+				}
+			}
+
+			if (ifname_ok) {
+				uint16_t port = 0U;
+
+				if (cursor[0] == '[') {
+					const char* close_b = strchr(cursor + 1, ']');
+					const bool has_port = (close_b != nullptr) && (close_b[1] == ':');
+					const size_t addr_len = has_port ? (size_t)(close_b - (cursor + 1)) : 0U;
+
+					if (has_port && (addr_len > 0U) && (addr_len < (size_t)MYCEL_TRANSPORT_MAX_BIND_ADDR_LEN) &&
+						daemonParsePort(close_b + 2, &port)) {
+						memcpy(out_cfg->bind_addr, cursor + 1, addr_len);
+						out_cfg->bind_addr[addr_len] = '\0';
+						out_cfg->port = port;
+						ok = true;
+					}
+				} else {
+					const char* colon = strrchr(cursor, ':');
+					const size_t addr_len = (colon != nullptr) ? (size_t)(colon - cursor) : 0U;
+
+					if ((colon != nullptr) && (addr_len < (size_t)MYCEL_TRANSPORT_MAX_BIND_ADDR_LEN) &&
+						(strchr(cursor, ':') == colon) &&
+						daemonParsePort(colon + 1, &port)) {
+						if (addr_len > 0U) {
+							memcpy(out_cfg->bind_addr, cursor, addr_len);
+							out_cfg->bind_addr[addr_len] = '\0';
+						}
+						out_cfg->port = port;
+						ok = true;
+					}
+				}
+			}
+		}
+	}
+
+	return ok;
+}
+
+static bool daemonParseCli(int argc, char** argv, MycelDaemonCliPtr cli) {
+	bool ok = false;
+
+	if ((argv != nullptr) && (cli != nullptr)) {
+		memset(cli, 0, sizeof(*cli));
+		cli->ipc_socket = "/tmp/myceld.sock";
+		cli->tick_ms = (uint32_t)MYCEL_DAEMON_DEFAULT_TICK_MS;
+		ok = true;
+
+		int opt = -1;
+		while (ok && ((opt = getopt(argc, argv, "s:k:l:p:u:g:t:h")) != -1)) {
+			switch (opt) {
+			case 's':
+				cli->ipc_socket = optarg;
+				break;
+			case 'k':
+				cli->key_file = optarg;
+				break;
+			case 'l':
+				if (cli->listen_count < (size_t)MYCEL_MAIN_MAX_LISTEN_SPECS) {
+					cli->listen_specs[cli->listen_count] = optarg;
+					cli->listen_count++;
+				} else {
+					ok = false;
+				}
+				break;
+			case 'p':
+				if (cli->bootstrap_count < (size_t)MYCEL_MAIN_MAX_BOOTSTRAP_PEERS) {
+					cli->bootstrap_peers[cli->bootstrap_count] = optarg;
+					cli->bootstrap_count++;
+				} else {
+					ok = false;
+				}
+				break;
+			case 'u':
+				cli->drop_user = optarg;
+				break;
+			case 'g':
+				cli->drop_group = optarg;
+				break;
+			case 't': {
+				char* end = nullptr;
+				const unsigned long val = strtoul(optarg, &end, 10);
+				if ((end != optarg) && (*end == '\0') && (val > 0UL) && (val <= 60000UL)) {
+					cli->tick_ms = (uint32_t)val;
+				} else {
+					ok = false;
+				}
+				break;
+			}
+			case 'h':
+				cli->show_help = true;
+				break;
+			default:
+				ok = false;
+				break;
+			}
+		}
+	}
+
+	return ok;
+}
+
+static bool daemonLoadOrCreateIdentity(const char* key_file, MycelIdentityKeyPairPtr out_id) {
+	bool ok = false;
+
+	if (out_id != nullptr) {
+		memset(out_id, 0, sizeof(*out_id));
+
+		if ((key_file == nullptr) || (key_file[0] == '\0')) {
+			ok = (mycelCryptoIdentityGenerate(out_id) == MYCEL_CRYPTO_OK);
+		} else {
+			const int fd = open(key_file, O_RDONLY | O_CLOEXEC);
+
+			if (fd >= 0) {
+				MycelIdFileHdr hdr = {};
+				const ssize_t r1 = read(fd, &hdr, sizeof(hdr));
+				const ssize_t r2 = read(fd, out_id, sizeof(*out_id));
+				close(fd);
+
+				ok = (r1 == (ssize_t)sizeof(hdr)) &&
+					(r2 == (ssize_t)sizeof(*out_id)) &&
+					(hdr.magic == (uint32_t)MYCEL_MAIN_ID_FILE_MAGIC) &&
+					(hdr.version == (uint32_t)MYCEL_MAIN_ID_FILE_VERSION) &&
+					(!mycelPeerIdIsZero(&out_id->peer_id));
+			} else if (errno == ENOENT) {
+				if (mycelCryptoIdentityGenerate(out_id) == MYCEL_CRYPTO_OK) {
+					const int wfd = open(key_file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+					if (wfd >= 0) {
+						const MycelIdFileHdr hdr = {
+							.magic = (uint32_t)MYCEL_MAIN_ID_FILE_MAGIC,
+							.version = (uint32_t)MYCEL_MAIN_ID_FILE_VERSION
+						};
+						const ssize_t w1 = write(wfd, &hdr, sizeof(hdr));
+						const ssize_t w2 = write(wfd, out_id, sizeof(*out_id));
+						const bool synced = (fsync(wfd) == 0);
+						close(wfd);
+						ok = (w1 == (ssize_t)sizeof(hdr)) &&
+							(w2 == (ssize_t)sizeof(*out_id)) &&
+							synced;
+					}
+				}
+			}
+		}
+
+		if (!ok) {
+			mycelCryptoSecureZero(out_id, sizeof(*out_id));
+		}
+	}
+
+	return ok;
+}
+
+static uint16_t daemonPickIfaceForBootstrap(const MycelNode* node, const char* endpoint_str) {
+	uint16_t iface_id = 0U;
+
+	if ((node != nullptr) && (endpoint_str != nullptr)) {
+		MycelTransportKind wanted = MYCEL_TRANSPORT_UDP;
+		if (strncmp(endpoint_str, "tcp://", 6U) == 0) {
+			wanted = MYCEL_TRANSPORT_TCP;
+		}
+
+		for (size_t i = 0U; (i < (size_t)MYCEL_TRANSPORT_MAX_IFACES) && (iface_id == 0U); i++) {
+			const MycelNetIface* iface = &node->transport.ifaces[i];
+			if (iface->is_open && (iface->protocol == wanted)) {
+				iface_id = iface->iface_id;
+			}
+		}
+	}
+
+	return iface_id;
+}
+
+#pragma endregion
+
+int main(int argc, char** argv) {
+	int exit_code = EXIT_FAILURE;
+	MycelDaemonCli cli = {};
+	MycelIdentityKeyPair identity = {};
+	MycelNode node = {};
+	MycelDaemonLoop loop = {};
+	bool node_ready = false;
+	bool loop_ready = false;
+
+	const bool cli_ok = daemonParseCli(argc, argv, &cli);
+
+	if (!cli_ok) {
+		daemonPrintUsage(argv[0]);
+	} else if (cli.show_help) {
+		daemonPrintUsage(argv[0]);
+		exit_code = EXIT_SUCCESS;
+	} else {
+		bool ok = daemonLoadOrCreateIdentity(cli.key_file, &identity);
+
+		if (!ok) {
+			fprintf(stderr, "myceld: failed to initialize identity\n");
+		}
+
+		const uint64_t now_ms = daemonNowMs();
+
+		if (ok) {
+			MycelNodeConfig node_cfg = {};
+			node_cfg.local_caps = (uint32_t)(MYCEL_CAP_RELAY | MYCEL_CAP_DHT);
+			node_cfg.callbacks.on_local_data = mycelDaemonLoopOnLocalData;
+			node_cfg.callbacks.user_ctx = &loop;
+
+			ok = (mycelNodeInit(&node, &identity, &node_cfg, now_ms) == MYCEL_NODE_OK);
+			node_ready = ok;
+			if (!ok) {
+				fprintf(stderr, "myceld: failed to initialize core node\n");
+			}
+		}
+
+		if (ok) {
+			if (cli.listen_count == 0U) {
+				MycelIfaceConfig def_cfg = {};
+				def_cfg.protocol = MYCEL_TRANSPORT_UDP;
+				def_cfg.port = (uint16_t)MYCEL_TRANSPORT_DEFAULT_PORT;
+				ok = (mycelNodeAddIface(&node, &def_cfg, nullptr) == MYCEL_NODE_OK);
+			} else {
+				for (size_t i = 0U; (i < cli.listen_count) && ok; i++) {
+					MycelIfaceConfig if_cfg = {};
+					ok = daemonParseListenSpec(cli.listen_specs[i], &if_cfg) &&
+						(mycelNodeAddIface(&node, &if_cfg, nullptr) == MYCEL_NODE_OK);
+				}
+			}
+
+			if (!ok) {
+				fprintf(stderr, "myceld: failed to open listening interface(s)\n");
+			}
+		}
+
+		if (ok) {
+			ok = (mycelDaemonLoopInit(&loop, &node, cli.ipc_socket, cli.tick_ms, true) == MYCEL_DAEMON_OK);
+			loop_ready = ok;
+			if (!ok) {
+				fprintf(stderr, "myceld: failed to initialize epoll reactor on %s\n", cli.ipc_socket);
+			}
+		}
+
+		if (ok) {
+			const MycelPrivsConfig privs_cfg = {
+				.user = cli.drop_user,
+				.group = cli.drop_group,
+				.disable_dumpable = true,
+				.no_new_privs = true
+			};
+			ok = (mycelDaemonApplyPrivs(&privs_cfg) == MYCEL_PRIVS_OK);
+			if (!ok) {
+				fprintf(stderr, "myceld: failed to drop privileges or apply hardening\n");
+			}
+		}
+
+		if (ok) {
+			for (size_t i = 0U; i < cli.bootstrap_count; i++) {
+				const uint16_t if_id = daemonPickIfaceForBootstrap(&node, cli.bootstrap_peers[i]);
+				if ((if_id == 0U) ||
+					(mycelNodeConnectEndpoint(&node, if_id, cli.bootstrap_peers[i], now_ms) != MYCEL_NODE_OK)) {
+					fprintf(stderr, "myceld: warning: failed to initiate bootstrap peer %s\n", cli.bootstrap_peers[i]);
+				}
+			}
+
+			fprintf(stdout, "myceld: started peer_id=");
+			daemonPrintPeerIdHex(&identity.peer_id);
+			fprintf(stdout, " ipc=%s\n", cli.ipc_socket);
+			fflush(stdout);
+
+			if (mycelDaemonLoopRun(&loop) == MYCEL_DAEMON_OK) {
+				exit_code = EXIT_SUCCESS;
+			}
+		}
+	}
+
+	if (loop_ready) {
+		mycelDaemonLoopDestroy(&loop);
+	}
+	if (node_ready) {
+		mycelNodeDestroy(&node);
+	}
+	mycelCryptoSecureZero(&identity, sizeof(identity));
+
+	return exit_code;
+}

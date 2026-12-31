@@ -12,7 +12,7 @@ include(CTest)
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
-set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_C_VISIBILITY_PRESET default)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_compile_definitions(_GNU_SOURCE)
@@ -49,6 +49,7 @@ add_library(mycel SHARED
 	$<TARGET_OBJECTS:mycel_common>
 	src/core/node.c
 	src/core/dht.c
+	src/core/session.c
 	src/core/crypto.c
 	src/transport/transport.c
 	src/transport/tcp.c
@@ -57,6 +58,7 @@ add_library(mycel SHARED
 set_target_properties(mycel PROPERTIES
 	VERSION ${PROJECT_VERSION}
 	SOVERSION 0
+	C_VISIBILITY_PRESET default
 )
 target_include_directories(mycel
 	PUBLIC
@@ -82,6 +84,7 @@ target_include_directories(myceld
 target_link_libraries(myceld
 	PRIVATE
 		mycel
+		OpenSSL::Crypto
 		PkgConfig::CAPNG
 )
 

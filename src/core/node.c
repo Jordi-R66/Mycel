@@ -12,6 +12,13 @@ static inline void mycelNodeWriteU32Be(uint8_t* dst, uint32_t value) {
 	dst[3] = (uint8_t)(value & 0xFFU);
 }
 
+static inline uint32_t mycelNodeReadU32Be(const uint8_t* src) {
+	return ((uint32_t)src[0] << 24U) |
+		((uint32_t)src[1] << 16U) |
+		((uint32_t)src[2] << 8U) |
+		(uint32_t)src[3];
+}
+
 static bool mycelNodeIsOperational(const MycelNode* node) {
 	bool ok = false;
 
@@ -62,6 +69,99 @@ static void mycelNodeClearPendingE2eSlot(MycelPendingE2ePtr slot) {
 	if (slot != nullptr) {
 		free(slot->payload);
 		memset(slot, 0, sizeof(*slot));
+	}
+}
+
+static bool mycelNodeHasPendingAckForPeer(const MycelNode* node, const MycelPeerId* peer_id) {
+	bool found = false;
+
+	if ((node != nullptr) && (peer_id != nullptr)) {
+		for (size_t i = 0U; (i < (size_t)MYCEL_NODE_MAX_PENDING_ACKS) && (!found); i++) {
+			if (node->pending_acks[i].active &&
+				mycelPeerIdEquals(&node->pending_acks[i].peer_id, peer_id)) {
+				found = true;
+			}
+		}
+	}
+
+	return found;
+}
+
+static bool mycelNodeTrackPendingAck(
+	MycelNodePtr node,
+	const MycelPeerId* peer_id,
+	uint32_t seq_num,
+	uint64_t now_ms
+) {
+	bool tracked = false;
+
+	if ((node != nullptr) && (peer_id != nullptr)) {
+		for (size_t i = 0U; (i < (size_t)MYCEL_NODE_MAX_PENDING_ACKS) && (!tracked); i++) {
+			if (!node->pending_acks[i].active) {
+				node->pending_acks[i].active = true;
+				node->pending_acks[i].peer_id = *peer_id;
+				node->pending_acks[i].seq_num = seq_num;
+				node->pending_acks[i].sent_ms = now_ms;
+				tracked = true;
+			}
+		}
+	}
+
+	return tracked;
+}
+
+static void mycelNodeRecordRxBurst(
+	MycelNodePtr node,
+	const MycelPeerId* peer_id,
+	size_t wire_len,
+	uint64_t now_ms
+) {
+	if ((node != nullptr) && (peer_id != nullptr) && (wire_len >= (size_t)MYCEL_NODE_BURST_MIN_FRAME_BYTES)) {
+		MycelBurstTrackerPtr tracker = nullptr;
+		MycelBurstTrackerPtr free_slot = nullptr;
+		MycelBurstTrackerPtr oldest_slot = &node->burst_trackers[0];
+
+		for (size_t i = 0U; (i < (size_t)MYCEL_NODE_MAX_BURST_TRACKERS) && (tracker == nullptr); i++) {
+			MycelBurstTrackerPtr cand = &node->burst_trackers[i];
+			if (cand->active && mycelPeerIdEquals(&cand->peer_id, peer_id)) {
+				tracker = cand;
+			} else if ((!cand->active) && (free_slot == nullptr)) {
+				free_slot = cand;
+			} else if (cand->active && (cand->last_frame_ms < oldest_slot->last_frame_ms)) {
+				oldest_slot = cand;
+			}
+		}
+
+		if (tracker == nullptr) {
+			tracker = (free_slot != nullptr) ? free_slot : oldest_slot;
+			memset(tracker, 0, sizeof(*tracker));
+			tracker->active = true;
+			tracker->peer_id = *peer_id;
+			tracker->burst_start_ms = now_ms;
+			tracker->last_frame_ms = now_ms;
+			tracker->burst_bytes = (uint64_t)wire_len;
+			tracker->frame_count = 1U;
+		} else if ((now_ms >= tracker->last_frame_ms) &&
+			((now_ms - tracker->last_frame_ms) <= (uint64_t)MYCEL_NODE_BURST_MAX_GAP_MS)) {
+			tracker->burst_bytes += (uint64_t)wire_len;
+			tracker->frame_count++;
+			tracker->last_frame_ms = now_ms;
+
+			if (tracker->frame_count >= (uint32_t)MYCEL_NODE_BURST_MIN_FRAMES) {
+				const uint64_t elapsed_ms = (now_ms > tracker->burst_start_ms)
+					? (now_ms - tracker->burst_start_ms)
+					: 1ULL;
+				const uint64_t bps64 = (tracker->burst_bytes * 1000ULL) / elapsed_ms;
+				const uint32_t burst_bps = (bps64 > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)bps64;
+
+				(void)mycelDhtRecordLinkSample(&node->dht, peer_id, 0U, false, false, burst_bps, now_ms);
+			}
+		} else {
+			tracker->burst_start_ms = now_ms;
+			tracker->last_frame_ms = now_ms;
+			tracker->burst_bytes = (uint64_t)wire_len;
+			tracker->frame_count = 1U;
+		}
 	}
 }
 
@@ -172,6 +272,7 @@ static MycelNodeErr mycelNodeSealAndSend(
 		);
 
 		if (s_err == MYCEL_SESSION_OK) {
+			const uint32_t sent_seq = (uint32_t)(session->tx_seq - 1U);
 			output = mycelNodeSendWire(
 				node,
 				&session->remote_endpoint,
@@ -180,6 +281,12 @@ static MycelNodeErr mycelNodeSealAndSend(
 				wire_len,
 				now_ms
 			);
+
+			if ((output == MYCEL_NODE_OK) &&
+				((flags & (uint8_t)MYCEL_FLAG_ACK_REQ) != 0U) &&
+				(type != MYCEL_FRAME_ACK)) {
+				(void)mycelNodeTrackPendingAck(node, &session->remote_peer_id, sent_seq, now_ms);
+			}
 		} else if (s_err == MYCEL_SESSION_ERR_BUFFER) {
 			output = MYCEL_NODE_ERR_MSG_TOO_LARGE;
 		} else {
@@ -299,13 +406,16 @@ static MycelNodeErr mycelNodeSendOuterData(
 
 		if (output == MYCEL_NODE_OK) {
 			const bool is_direct = mycelPeerIdEquals(&next_hop->remote_peer_id, dest_id);
+			const uint8_t ack_flag = mycelNodeHasPendingAckForPeer(node, &next_hop->remote_peer_id)
+				? (uint8_t)MYCEL_FLAG_NONE
+				: (uint8_t)MYCEL_FLAG_ACK_REQ;
 
 			if (is_direct) {
 				output = mycelNodeSealAndSend(
 					node,
 					next_hop,
 					MYCEL_FRAME_DATA,
-					(uint8_t)MYCEL_FLAG_DIRECT,
+					(uint8_t)((uint8_t)MYCEL_FLAG_DIRECT | ack_flag),
 					1U,
 					nullptr,
 					inner_wire,
@@ -321,7 +431,7 @@ static MycelNodeErr mycelNodeSendOuterData(
 					node,
 					next_hop,
 					MYCEL_FRAME_DATA,
-					(uint8_t)MYCEL_FLAG_NONE,
+					ack_flag,
 					(uint8_t)MYCEL_NODE_DEFAULT_TTL,
 					&routes,
 					inner_wire,
@@ -459,6 +569,44 @@ static void mycelNodeHandlePongFrame(
 
 			if (!matched) {
 				node->dropped_frames++;
+			}
+		} else {
+			node->dropped_frames++;
+		}
+	}
+}
+
+static void mycelNodeHandleAckFrame(
+	MycelNodePtr node,
+	const MycelSession* session,
+	const MycelFrame* frame,
+	uint64_t now_ms
+) {
+	if ((node != nullptr) && (session != nullptr) && (frame != nullptr)) {
+		if ((frame->header.payload_len == (uint16_t)MYCEL_NODE_ACK_PAYLOAD_SIZE) && (frame->payload != nullptr)) {
+			const uint32_t acked_seq = mycelNodeReadU32Be(frame->payload);
+			bool matched = false;
+
+			for (size_t i = 0U; (i < (size_t)MYCEL_NODE_MAX_PENDING_ACKS) && (!matched); i++) {
+				MycelPendingAckPtr pending = &node->pending_acks[i];
+				if (pending->active &&
+					(pending->seq_num == acked_seq) &&
+					mycelPeerIdEquals(&pending->peer_id, &session->remote_peer_id)) {
+					const uint64_t delta = (now_ms > pending->sent_ms) ? (now_ms - pending->sent_ms) : 1ULL;
+					const uint32_t rtt_ms = (delta > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)delta;
+
+					(void)mycelDhtRecordLinkSample(
+						&node->dht,
+						&session->remote_peer_id,
+						rtt_ms,
+						false,
+						false,
+						0U,
+						now_ms
+					);
+					memset(pending, 0, sizeof(*pending));
+					matched = true;
+				}
 			}
 		} else {
 			node->dropped_frames++;
@@ -758,6 +906,7 @@ static void mycelNodeHandleDeliveredFrame(
 			mycelNodeHandleDataFrame(node, session, frame, now_ms);
 			break;
 		case MYCEL_FRAME_ACK:
+			mycelNodeHandleAckFrame(node, session, frame, now_ms);
 			break;
 		default:
 			node->dropped_frames++;
@@ -790,6 +939,7 @@ MycelNodeErr mycelNodeInit(
 		node->ping_timeout_ms = ((cfg != nullptr) && (cfg->ping_timeout_ms > 0ULL))
 			? cfg->ping_timeout_ms
 			: (uint64_t)MYCEL_NODE_DEFAULT_PING_TIMEOUT_MS;
+		node->ack_timeout_ms = (uint64_t)MYCEL_NODE_DEFAULT_ACK_TIMEOUT_MS;
 		node->e2e_queue_timeout_ms = (uint64_t)MYCEL_NODE_DEFAULT_E2E_QUEUE_TIMEOUT_MS;
 		if (cfg != nullptr) {
 			node->callbacks = cfg->callbacks;
@@ -979,6 +1129,20 @@ MycelNodeErr mycelNodeDisconnectPeer(MycelNodePtr node, const MycelPeerId* peer_
 				if (node->pending_pings[i].active &&
 					mycelPeerIdEquals(&node->pending_pings[i].peer_id, &disconnected_id)) {
 					memset(&node->pending_pings[i], 0, sizeof(node->pending_pings[i]));
+				}
+			}
+
+			for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_PENDING_ACKS; i++) {
+				if (node->pending_acks[i].active &&
+					mycelPeerIdEquals(&node->pending_acks[i].peer_id, &disconnected_id)) {
+					memset(&node->pending_acks[i], 0, sizeof(node->pending_acks[i]));
+				}
+			}
+
+			for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_BURST_TRACKERS; i++) {
+				if (node->burst_trackers[i].active &&
+					mycelPeerIdEquals(&node->burst_trackers[i].peer_id, &disconnected_id)) {
+					memset(&node->burst_trackers[i], 0, sizeof(node->burst_trackers[i]));
 				}
 			}
 
@@ -1261,6 +1425,9 @@ MycelNodeErr mycelNodePollIface(
 					} else if (rx_res.action == MYCEL_SESSION_ACTION_HANDSHAKE_ESTABLISHED) {
 						mycelNodeRegisterEstablishedPeer(node, rx_res.session, now_ms, true);
 					} else if (rx_res.action == MYCEL_SESSION_ACTION_DELIVER_FRAME) {
+						if (rx_res.session != nullptr) {
+							mycelNodeRecordRxBurst(node, &rx_res.session->remote_peer_id, rx_len, now_ms);
+						}
 						mycelNodeHandleDeliveredFrame(node, rx_res.session, &rx_res.frame, now_ms);
 					}
 				}
@@ -1288,6 +1455,26 @@ void mycelNodeTick(MycelNodePtr node, uint64_t now_ms) {
 				((now_ms - slot->queued_ms) >= node->e2e_queue_timeout_ms)) {
 				mycelNodeClearPendingE2eSlot(slot);
 				node->dropped_frames++;
+			}
+		}
+
+		for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_PENDING_ACKS; i++) {
+			MycelPendingAckPtr ack = &node->pending_acks[i];
+			if (ack->active &&
+				(now_ms >= ack->sent_ms) &&
+				((now_ms - ack->sent_ms) >= node->ack_timeout_ms)) {
+				const MycelPeerId timed_out_peer = ack->peer_id;
+				memset(ack, 0, sizeof(*ack));
+				(void)mycelDhtRecordLinkSample(&node->dht, &timed_out_peer, 0U, true, false, 0U, now_ms);
+			}
+		}
+
+		for (size_t i = 0U; i < (size_t)MYCEL_NODE_MAX_BURST_TRACKERS; i++) {
+			MycelBurstTrackerPtr bt = &node->burst_trackers[i];
+			if (bt->active &&
+				(now_ms >= bt->last_frame_ms) &&
+				((now_ms - bt->last_frame_ms) > (uint64_t)MYCEL_NODE_BURST_MAX_GAP_MS)) {
+				memset(bt, 0, sizeof(*bt));
 			}
 		}
 

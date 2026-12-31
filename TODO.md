@@ -1,20 +1,20 @@
 # Mycel Roadmap & TODO
 
 ## v0.2 - Ergonomics, Persistence & Outbound Mode
-- [ ] **Default identity persistence:** Load/create identity automatically from `$XDG_STATE_HOME/mycel/identity.key` (or `/var/lib/mycel/identity.key` when running as root); add `--ephemeral` to opt into RAM-only keys.
-- [ ] **Unified IPC socket resolution:** Align `myceld`, `libmycel-client`, and `mycel-ctl` on a deterministic fallback order: `-s <path>` -> `MYCEL_SOCKET` -> `$XDG_RUNTIME_DIR/mycel/myceld.sock` -> `/run/mycel/myceld.sock`.
+- [x] **Default identity persistence:** Load/create identity automatically from `$XDG_STATE_HOME/mycel/identity.key` (or `/var/lib/mycel/identity.key` when running as root); add `-e` to opt into RAM-only ephemeral keys.
+- [x] **Unified IPC socket resolution:** Align `myceld`, `libmycel-client`, and `mycel-ctl` on a deterministic fallback order: `-s <path>` -> `MYCEL_SOCKET` -> `$XDG_RUNTIME_DIR/mycel/myceld.sock` -> `/run/mycel/myceld.sock`.
+- [x] **Outbound-only / ephemeral port mode:** Allow starting `myceld -o` without declaring fixed listening ports (UDP bound to ephemeral port `:0`).
 - [ ] **Instance discovery:** Add a `mycel-ctl instances` helper to list active sockets under `$XDG_RUNTIME_DIR/mycel/` and `/run/mycel/`.
-- [ ] **Outbound-only / ephemeral port mode:** Allow starting `myceld` without declaring fixed listening ports (UDP bound to `:0`, TCP client-only outbound mode without `listen()`).
 
 ## v0.2 - End-to-End (E2E) Encryption over Multi-Hop Relays
-- [ ] **Logical E2E PQ sessions:** Establish end-to-end ML-KEM-768 + ML-DSA-65 sessions between source and destination peers tunneled through multi-hop relayed frames.
-- [ ] **Relay blindness:** Encrypt application payloads end-to-end with ChaCha20-Poly1305 before hop-by-hop encapsulation so intermediate relays only read the routing block (`src_peer_id`, `dest_peer_id`, `ttl`) and cannot inspect transiting data.
-- [ ] **E2E session lifecycle:** Support pending E2E handshake buffering, session rekeying, and idle timeout eviction independently of direct link sessions.
+- [x] **Logical E2E PQ sessions:** Establish end-to-end ML-KEM-768 + ML-DSA-65 sessions between source and destination peers tunneled through multi-hop relayed frames.
+- [x] **Relay blindness:** Encrypt application payloads (including `src_port`/`dst_port`) end-to-end with ChaCha20-Poly1305 before hop-by-hop encapsulation so intermediate relays only read the routing block (`src_peer_id`, `dest_peer_id`, `ttl`) and cannot inspect transiting data.
+- [x] **E2E session lifecycle:** Support pending E2E handshake buffering (`pending_e2e`), reverse-path handshake fallback, and timeout eviction in `mycelNodeTick()`.
 
 ## v0.2 - Application Port Multiplexing & Listening Mode
-- [ ] **Extended application ports:** Define a lightweight application sub-header inside E2E-encrypted `MYCEL_FRAME_DATA` carrying `src_port` and `dst_port` (`uint32_t` or `uint64_t`, with helper to derive deterministic ports from service names via SHA3-256).
-- [ ] **IPC `LISTENING` mode:** Add `BIND_PORT` / `UNBIND_PORT` IPC opcodes in `src/common/ipc.{h,c}`, `src/daemon/loop.c`, and `libmycel-client` so incoming frames are routed only to clients bound to the matching `dst_port` instead of broadcast to all IPC clients.
-- [ ] **CLI support:** Update `mycel-ctl send` and `mycel-ctl listen` to accept target/listening ports.
+- [x] **Extended application ports:** Define an 8-byte application sub-header inside E2E-encrypted `MYCEL_FRAME_DATA` carrying `uint32_t` `src_port` and `dst_port`.
+- [x] **IPC `LISTENING` mode:** Add `BIND_REQ` / `UNBIND_REQ` IPC opcodes in `src/common/ipc.{h,c}`, `src/daemon/loop.c`, and `libmycel-client` so incoming frames are routed exclusively to clients bound to the matching `dst_port` instead of broadcast to all IPC clients.
+- [x] **CLI support:** Update `mycel-ctl send <peer_hex> <dst_port> <msg> [src_port]` and `mycel-ctl listen <port> [timeout_ms]`.
 
 ## v0.3 - Virtual Linux Network Interface (TUN)
 - [ ] **TUN driver (`src/daemon/tun.{h,c}`):** Create one virtual `IFF_TUN | IFF_NO_PI` interface per daemon (`mycel0`, `mycel1`, ...) visible in `ip a` / `ifconfig`, integrated into the `epoll` reactor.

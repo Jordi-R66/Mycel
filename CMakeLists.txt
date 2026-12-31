@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(mycel
-	VERSION 0.2.0
+	VERSION 0.3.0
 	DESCRIPTION "Transport-agnostic post-quantum P2P mesh networking stack"
 	LANGUAGES C
 )
@@ -241,6 +241,7 @@ if(BUILD_TESTING)
 		$<TARGET_OBJECTS:mycel_common>
 		src/core/crypto.c
 		src/core/session.c
+		src/core/identity.c
 		tests/test_session.c
 	)
 	target_include_directories(test_session
@@ -259,6 +260,7 @@ if(BUILD_TESTING)
 		$<TARGET_OBJECTS:mycel_common>
 		src/core/crypto.c
 		src/core/session.c
+		src/core/identity.c
 		src/transport/transport.c
 		src/transport/udp.c
 		src/transport/tcp.c
@@ -296,6 +298,7 @@ if(BUILD_TESTING)
 		$<TARGET_OBJECTS:mycel_common>
 		src/core/crypto.c
 		src/core/session.c
+		src/core/identity.c
 		src/core/dht.c
 		src/core/node.c
 		src/transport/transport.c

@@ -35,10 +35,10 @@
 
 ## v0.3 - Identity Key Rotation & Virtual Group Nodes
 
-- [ ] **Key rotation without `PeerId` impact:** Abstract `PeerId` from operational ML-DSA-65 / ML-KEM-768 keys via signed delegation/rotation attestations, anti-rollback sequence numbers, and grace windows.
-- [ ] **Virtual group nodes (`GroupId`):** Add group-level identities decoupled from group encryption keys and epochs, preserving 1-to-1 `MycelSession` anti-replay spaces.
-- [ ] **Configurable group architectures:** Support selectable group topologies per group (sender keys, encrypted group keys, and E2E fan-out with relay or coordinator nodes).
-- [ ] **Group key rotation & sender masking:** Rotate group keys across epochs without changing `GroupId`, and support explicit sender masking policies (group/exit attribution rather than raw `src_peer_id` spoofing in `node.c`).
+- [x] **Key rotation without `PeerId` impact:** Abstract `PeerId` from operational ML-DSA-65 / ML-KEM-768 keys via signed delegation/rotation attestations, anti-rollback sequence numbers, and grace windows.
+- [x] **Virtual group nodes (`GroupId`):** Add group-level identities decoupled from group encryption keys and epochs, preserving 1-to-1 `MycelSession` anti-replay spaces.
+- [x] **Configurable group architectures:** Support selectable group topologies per group (sender keys, encrypted group keys, and E2E fan-out with relay or coordinator nodes).
+- [x] **Group key rotation & sender masking:** Rotate group keys across epochs without changing `GroupId`, and support explicit sender masking policies (group/exit attribution rather than raw `src_peer_id` spoofing in `node.c`).
 
 ## v0.3 - Wireshark Dissector, Routing & Passive Telemetry
 
@@ -46,8 +46,8 @@
 - [x] Feed RTT samples from `MYCEL_FRAME_PING` / `MYCEL_FRAME_PONG` exchanges into `mycelDhtRecordLinkSample()`.
 - [x] Record congestion signals when `mycelTransportSend()` returns `MYCEL_TRANSPORT_ERR_WOULD_BLOCK`.
 - [x] Select relay next-hop in `node.c` using `mycelDhtComputeLinkCost()` among the closest Kademlia candidates.
-- [ ] Track unacknowledged `MYCEL_FLAG_ACK_REQ` frames to feed packet loss samples into `mycelDhtRecordLinkSample()`.
-- [ ] Estimate passive burst throughput (`burst_bps`) across back-to-back full-size frames (never averaging idle traffic).
+- [x] Track unacknowledged `MYCEL_FLAG_ACK_REQ` frames to feed packet loss samples into `mycelDhtRecordLinkSample()`.
+- [x] Estimate passive burst throughput (`burst_bps`) across back-to-back full-size frames (never averaging idle traffic).
 
 ## v0.4 - On-Demand Diagnostic Speedtest
 

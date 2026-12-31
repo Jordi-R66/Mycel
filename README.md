@@ -2,18 +2,18 @@
 
 **Mycel** is a low-level, transport-agnostic peer-to-peer mesh networking stack written in C23 for Linux. It decouples cryptographic node identity and routing from underlying network interfaces, allowing peers to exchange authenticated, post-quantum encrypted frames seamlessly across multiple transports.
 
-> **Status:** **v0.2.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, UDP/TCP multi-interface transports, Kademlia DHT, multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark EtherType `0x88B5`), unified XDG/system path ergonomics, `myceld` daemon, `libmycel-client` SDK, and `mycel-ctl` CLI are implemented and verified (9/9 CMocka test suites passing).
+> **Status:** **v0.3.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, UDP/TCP multi-interface transports, Kademlia DHT with passive telemetry (`RTT`, `ACK_REQ` loss, `burst_bps`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and GitHub Actions CI are implemented and verified (11/11 CMocka test suites passing).
 
 ## Architecture
 
 The repository is structured as a single C monorepo producing four distinct targets:
 
-* **`libmycel`**: The core protocol engine. Implements the binary wire format, frame codecs, post-quantum cryptographic handshakes and sessions (hop-by-hop + E2E), Kademlia DHT routing with passive link metrics, and multi-interface transport drivers.
-* **`myceld`**: A lightweight background daemon built on `libmycel`. It multiplexes network sockets, a virtual Linux TAP device (`mycel0`, ...), timers, signals, and a local Unix domain socket IPC server inside a single `epoll` reactor, handles application port binding/demultiplexing, and drops privileges/capabilities (`libcap-ng`) after opening interfaces.
+* **`libmycel`**: The core protocol engine. Implements the binary wire format, frame codecs, post-quantum cryptographic handshakes and sessions (hop-by-hop + E2E), decoupled identity delegation/rotation, virtual group nodes, Kademlia DHT routing with passive link metrics, and multi-interface transport drivers.
+* **`myceld`**: A lightweight background daemon built on `libmycel`. It multiplexes network sockets, a virtual Linux TAP device (`mycel0`, ...), timers, signals (`SIGHUP` hot reload), and a local Unix domain socket IPC server inside a single `epoll` reactor, handles application port binding/demultiplexing, and drops privileges/capabilities (`libcap-ng`) after opening interfaces.
 * **`libmycel-client`**: A C shared library SDK allowing external applications (C, Java via JNI/FFM, Python, etc.) to talk to a local `myceld` instance over Unix IPC without managing raw sockets or routing state.
 * **`mycel-ctl`**: A command-line utility built on `libmycel-client` to discover local instances, inspect node status, list peers, send messages to specific application ports, and bind/listen for incoming traffic.
 
-## Implemented Features (v0.2.0)
+## Implemented Features (v0.3.0)
 
 * **Layered Post-Quantum Cryptography (OpenSSL 3.5+):**
   * **ML-KEM-768 (FIPS 203)** for ephemeral key establishment.
@@ -21,43 +21,39 @@ The repository is structured as a single C monorepo producing four distinct targ
   * **ChaCha20-Poly1305** for authenticated symmetric frame transport with a 64-bit anti-replay window.
   * **SHA3-256** for 256-bit `Peer ID` derivation and stateless HMAC anti-DoS handshake cookies.
   * **Systematic End-to-End (E2E) Node Encryption:** Logical E2E PQ sessions tunneled over multi-hop `DATA` frames with bounded pending-payload queuing and reverse-path fallback, ensuring intermediate relays only see the outer `RoutingBlock` (`src`, `dest`, `ttl`) and cannot decrypt payloads or application ports.
+* **Identity Key Rotation without `PeerId` Impact:**
+  * Decouples invariant `PeerId` (`SHA3-256` of root ML-DSA-65 public key) from operational ML-DSA-65 signing keys via signed `MycelKeyDelegation` attestations (`src/core/identity.{h,c}`).
+  * Enforces strictly monotonic anti-rollback sequence numbers, configurable grace windows, emergency revocation flags, and backward-compatible delegated handshakes in `src/core/session.{h,c}`.
+* **Virtual Group Nodes (`GroupId`):**
+  * Group-level 256-bit `GroupId` decoupled from group encryption keys and rotation epochs (`src/core/group.{h,c}`), preserving 1-to-1 `MycelSession` anti-replay spaces.
+  * Selectable per-group architectures: **Sender Keys**, **Shared Epoch Key**, and **E2E Fan-out** (direct or via coordinator).
+  * Explicit sender masking policies (`MYCEL_MASK_NONE`, `MYCEL_MASK_GROUP_ALIAS`, `MYCEL_MASK_EXIT_RELAY`) without spoofing `src_peer_id` in `node.c`.
 * **Multi-Interface L4 Transports:** Non-blocking **UDP** and **TCP** (IPv4/IPv6) drivers running concurrently on a single node, with dynamic interface management and outbound-only ephemeral UDP port mode (`-o`).
-* **Kademlia DHT & Multi-Hop Relaying:**
+* **Kademlia DHT, Multi-Hop Relaying & Passive Telemetry:**
   * 256-bucket Kademlia routing table with LRU eclipse-resistant replacement and anti-poisoning `FIND_NODE` / `FIND_NODE_RESP` handling.
-  * Passive link telemetry (EWMA RTT via `PING`/`PONG`, probe failure tracking, `WOULD_BLOCK` congestion signaling) and integer link-cost estimation.
-  * Loop-free multi-hop `DATA` relaying across heterogeneous transports (e.g., `UDP -> TCP`).
+  * Passive link telemetry: EWMA RTT via `PING`/`PONG` and `MYCEL_FLAG_ACK_REQ`/`ACK`, packet loss tracking on unacknowledged frames, `WOULD_BLOCK` congestion signaling, and passive burst throughput estimation (`burst_bps`) across back-to-back frames without averaging idle traffic.
+  * Loop-free multi-hop `DATA` relaying across heterogeneous transports (e.g., `UDP -> TCP`) using integer link-cost selection.
 * **Virtual Linux TAP Interface & Wireshark Visibility:**
   * Automatically exposes each daemon as a virtual `IFF_TAP | IFF_NO_PI` interface (`mycel0`, `mycel1`, ...) when `CAP_NET_ADMIN` is available (gracefully disabled otherwise, or disabled explicitly with `-N`).
   * Deterministic `Peer ID -> IPv6 ULA` (`fd00::/8`) and MAC address mapping with `IFF_NOARP`.
-  * Local IPv6 traffic (`0x86DD`) is routed over E2E `MYCEL_PORT_TUN_IPV6` (port `1`), while local native Mycel application frames are mirrored on the TAP with EtherType `0x88B5` (IEEE 802 Local Experimental) so Wireshark displays both protocols separately without exposing relayed transit traffic.
-* **Application Port Multiplexing & Daemon Ergonomics:**
-  * 32-bit application ports (`src_port`, `dst_port`) encapsulated inside E2E-encrypted `DATA` frames.
-  * Exclusive IPC port ownership (`BIND_REQ` / `UNBIND_REQ`) in `myceld` and `libmycel-client` so multiple local apps share one daemon without receiving each other's traffic.
-  * Automatic persistent identity storage by default (`-e` for RAM-only ephemeral mode), unified XDG/system IPC socket resolution (`-s`, `MYCEL_SOCKET`, `$XDG_RUNTIME_DIR/mycel/`, `/run/mycel/`), and `mycel-ctl instances` discovery.
-  * Unified `epoll` reactor (`myceld`) with `timerfd`, `signalfd`, `libcap-ng` capability dropping, and process hardening (`setuid`/`setgid`, `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS`).
+  * Local IPv6 traffic (`0x86DD`) is routed over E2E `MYCEL_PORT_TUN_IPV6` (port `1`), while local native Mycel application frames are mirrored on the TAP with EtherType `0x88B5` and decoded by the bundled Wireshark Lua dissector (`packaging/wireshark/mycel.lua`).
+* **Configuration, Packaging, Service Lifecycle & Daemon Ergonomics:**
+  * 32-bit application ports (`src_port`, `dst_port`) with exclusive IPC port ownership (`BIND_REQ` / `UNBIND_REQ`).
+  * Structured key=value configuration (`/etc/mycel/myceld.conf` or XDG user config) with CLI override precedence and `SIGHUP` live reload.
+  * Automatic persistent identity storage by default (`-e` for RAM-only ephemeral mode), unified XDG/system IPC socket resolution, and `mycel-ctl instances` discovery.
+  * `systemd` service unit (`packaging/myceld.service`) running unprivileged with `AmbientCapabilities=CAP_NET_ADMIN`, Debian `.deb` packaging via CPack (`postinst`/`prerm`), and GitHub Actions CI pipeline.
 
-## Planned Features (Roadmap)
+## Planned Features (Roadmap - v0.4+)
 
-* **Configuration, Service Lifecycle & Packaging:**
-  * Structured configuration file support (e.g., `/etc/mycel/myceld.conf` and user-level config with CLI overrides) and hot reload (`SIGHUP`).
-  * Automatic service integration supporting standard lifecycle commands (`enable`, `start`, `stop`, `restart`, `reload`, `status`) via `systemd` units and compatibility wrappers.
-  * Automated GitHub Actions CI pipeline building binaries, running `ctest`, and publishing `.deb` packages.
-  * Non-root / OpenVPN-like TUN/TAP privilege ergonomics (ambient capabilities, `postinst` `setcap` / group policies, and optional privileged fd handoff).
-* **Identity & Key Rotation Abstraction:**
-  * Decouple `PeerId` from operational ML-DSA-65 / ML-KEM-768 keys using signed delegation/rotation attestations, anti-rollback sequence numbers, and grace windows so keys can rotate without breaking DHT routes, E2E sessions, or IPv6 ULA mappings.
-* **Virtual Group Nodes & Configurable Group Architectures:**
-  * Group-level `GroupId` abstraction decoupled from group encryption keys and epochs, keeping 1-to-1 `MycelSession` anti-replay intact.
-  * Pluggable group topologies: sender keys, encrypted group keys, and E2E fan-out with relay or coordinator nodes.
-  * Optional sender masking policies (group/exit attribution rather than raw `src_peer_id` spoofing in `node.c`).
-* **Wireshark Lua Dissector:**
-  * Provide a Lua dissector hooked to EtherType `0x88B5` to decode Mycel application ports and payloads directly inside Wireshark.
+* **On-Demand Diagnostic Speedtest:**
+  * `MYCEL_FRAME_EXTENDED` (`0x0F`) sub-opcodes (`DIAG_SPEEDTEST_REQ`, `DIAG_SPEEDTEST_DATA`, `DIAG_SPEEDTEST_RESULT`) gated behind negotiated `MYCEL_CAP_DIAG` (disabled by default).
+  * Configurable refusal policies, peer allowlists, responder anti-abuse guards (byte/duration caps, cooldowns), `SIGHUP` hot toggle, and `mycel-ctl speedtest <peer_id>`.
 * **Low-Level Transports (L2 / L3) & Fragmentation:**
   * Raw Ethernet (`AF_PACKET`, L2) for zero-configuration local mesh links without an IP stack.
   * Raw IP (`SOCK_RAW`, L3) for direct IPv4/IPv6 encapsulation.
-  * Transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry ~6.5 KB PQ handshakes over 1500-byte MTUs.
-* **Advanced Routing, Security & Diagnostics:**
+  * Transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry post-quantum handshakes over 1500-byte MTUs.
+* **Advanced Routing & Security:**
   * S/Kademlia hardening (identity proof-of-work and disjoint lookup paths) and NAT traversal / hole punching.
-  * Passive burst throughput estimation (`burst_bps`), `MYCEL_FLAG_ACK_REQ` loss tracking, and opt-in diagnostic speedtests gated by `MYCEL_CAP_DIAG` with configurable per-node refusal policies (disabled by default, hot-reloadable via `SIGHUP`).
 
 ## Build Requirements
 

@@ -19,30 +19,48 @@ typedef enum mycel_hs_offset : size_t {
 	MYCEL_HS_INIT_SIGNED_LEN = 4U + (size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_CRYPTO_COOKIE_SIZE + (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE + (size_t)MYCEL_CRYPTO_KEM_PUBKEY_SIZE,
 	MYCEL_HS_INIT_OFF_SIG = MYCEL_HS_INIT_SIGNED_LEN,
 
+	MYCEL_HS_INIT_DELEG_OFF_DELEG = MYCEL_HS_INIT_OFF_DSA_PUB,
+	MYCEL_HS_INIT_DELEG_OFF_KEM_PUB = MYCEL_HS_INIT_OFF_DSA_PUB + (size_t)MYCEL_IDENTITY_DELEG_WIRE_SIZE,
+	MYCEL_HS_INIT_DELEG_SIGNED_LEN = MYCEL_HS_INIT_OFF_DSA_PUB + (size_t)MYCEL_IDENTITY_DELEG_WIRE_SIZE + (size_t)MYCEL_CRYPTO_KEM_PUBKEY_SIZE,
+	MYCEL_HS_INIT_DELEG_OFF_SIG = MYCEL_HS_INIT_DELEG_SIGNED_LEN,
+
 	MYCEL_HS_RESP_OFF_CAPS = 0U,
 	MYCEL_HS_RESP_OFF_NONCE = 4U,
 	MYCEL_HS_RESP_OFF_DSA_PUB = 4U + (size_t)MYCEL_CRYPTO_HASH_SIZE,
 	MYCEL_HS_RESP_OFF_KEM_CT = 4U + (size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE,
 	MYCEL_HS_RESP_SIGNED_LEN = 4U + (size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE + (size_t)MYCEL_CRYPTO_KEM_CT_SIZE,
-	MYCEL_HS_RESP_OFF_SIG = MYCEL_HS_RESP_SIGNED_LEN
+	MYCEL_HS_RESP_OFF_SIG = MYCEL_HS_RESP_SIGNED_LEN,
+
+	MYCEL_HS_RESP_DELEG_OFF_DELEG = MYCEL_HS_RESP_OFF_DSA_PUB,
+	MYCEL_HS_RESP_DELEG_OFF_KEM_CT = MYCEL_HS_RESP_OFF_DSA_PUB + (size_t)MYCEL_IDENTITY_DELEG_WIRE_SIZE,
+	MYCEL_HS_RESP_DELEG_SIGNED_LEN = MYCEL_HS_RESP_OFF_DSA_PUB + (size_t)MYCEL_IDENTITY_DELEG_WIRE_SIZE + (size_t)MYCEL_CRYPTO_KEM_CT_SIZE,
+	MYCEL_HS_RESP_DELEG_OFF_SIG = MYCEL_HS_RESP_DELEG_SIGNED_LEN
 } MycelHsOffset;
 
 static_assert(
 	(MYCEL_COOKIE_OFF_NONCE + (size_t)MYCEL_CRYPTO_HASH_SIZE) == (size_t)MYCEL_SESSION_COOKIE_PAYLOAD_SIZE,
 	"Cookie payload size mismatch"
-	);
+);
 static_assert(
 	(MYCEL_HS_INIT_OFF_SIG + (size_t)MYCEL_CRYPTO_DSA_SIG_SIZE) == (size_t)MYCEL_SESSION_HS_INIT_PAYLOAD_SIZE,
 	"Handshake init payload size mismatch"
-	);
+);
 static_assert(
 	(MYCEL_HS_RESP_OFF_SIG + (size_t)MYCEL_CRYPTO_DSA_SIG_SIZE) == (size_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE,
 	"Handshake resp payload size mismatch"
-	);
+);
+static_assert(
+	(MYCEL_HS_INIT_DELEG_OFF_SIG + (size_t)MYCEL_CRYPTO_DSA_SIG_SIZE) == (size_t)MYCEL_SESSION_HS_INIT_DELEG_PAYLOAD_SIZE,
+	"Delegated handshake init payload size mismatch"
+);
+static_assert(
+	(MYCEL_HS_RESP_DELEG_OFF_SIG + (size_t)MYCEL_CRYPTO_DSA_SIG_SIZE) == (size_t)MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE,
+	"Delegated handshake resp payload size mismatch"
+);
 static_assert(
 	(size_t)MYCEL_PEER_ID_SIZE == (size_t)MYCEL_PUBLIC_PEER_ID_SIZE,
 	"Peer ID ABI size mismatch"
-	);
+);
 
 static const uint8_t MYCEL_HS_INIT_DOMAIN[MYCEL_HS_DOMAIN_LEN] = {
 	'm', 'y', 'c', 'e', 'l', '-', 'v', '1', '-', 'h', 's', '-', 'i', 'n', 'i', 't'
@@ -124,6 +142,54 @@ static void mycelSessionReplayAccept(MycelSessionPtr session, uint64_t seq) {
 	}
 }
 
+static MycelSessionErr mycelSessionVerifyRemoteIdentity(
+	MycelSessionManagerPtr mgr,
+	bool is_delegated,
+	const uint8_t* id_bytes,
+	uint64_t now_ms,
+	MycelPeerIdPtr out_peer_id,
+	uint8_t* out_op_dsa_pub
+) {
+	MycelSessionErr output = MYCEL_SESSION_ERR_NULL;
+
+	if ((mgr != nullptr) && (id_bytes != nullptr) && (out_peer_id != nullptr) && (out_op_dsa_pub != nullptr)) {
+		if (is_delegated) {
+			MycelWireReader r = {};
+			MycelKeyDelegation deleg = {};
+			const bool decoded =
+				(mycelWireReaderInit(&r, id_bytes, (size_t)MYCEL_IDENTITY_DELEG_WIRE_SIZE) == MYCEL_WIRE_OK) &&
+				(mycelIdentityDecodeDelegation(&r, &deleg) == MYCEL_IDENTITY_OK);
+			output = decoded ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_FRAME;
+
+			if (output == MYCEL_SESSION_OK) {
+				const MycelIdentityErr v_err = mycelIdentityCacheVerifyAndUpdate(
+					&mgr->identity_cache,
+					&deleg,
+					now_ms / 1000ULL,
+					out_peer_id
+				);
+				if (v_err == MYCEL_IDENTITY_OK) {
+					memcpy(out_op_dsa_pub, deleg.op_pub_key, (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE);
+				} else if ((v_err == MYCEL_IDENTITY_ERR_VERIFY) ||
+					(v_err == MYCEL_IDENTITY_ERR_EXPIRED) ||
+					(v_err == MYCEL_IDENTITY_ERR_ROLLBACK)) {
+					output = MYCEL_SESSION_ERR_AUTH;
+				} else {
+					output = MYCEL_SESSION_ERR_CRYPTO;
+				}
+			}
+		} else {
+			const MycelCryptoErr pid_err = mycelCryptoDerivePeerId(id_bytes, out_peer_id);
+			output = (pid_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
+			if (output == MYCEL_SESSION_OK) {
+				memcpy(out_op_dsa_pub, id_bytes, (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE);
+			}
+		}
+	}
+
+	return output;
+}
+
 static MycelSessionErr mycelSessionEncodeHandshakeInit(
 	const MycelSessionManager* mgr,
 	MycelSessionPtr session,
@@ -138,34 +204,62 @@ static MycelSessionErr mycelSessionEncodeHandshakeInit(
 	}
 
 	if ((mgr != nullptr) && (session != nullptr) && (out_wire_buf != nullptr) && (out_written != nullptr)) {
-		uint8_t payload[MYCEL_SESSION_HS_INIT_PAYLOAD_SIZE] = { 0 };
-		uint8_t sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_HS_INIT_SIGNED_LEN] = { 0 };
+		uint8_t payload[MYCEL_SESSION_HS_INIT_DELEG_PAYLOAD_SIZE] = { 0 };
+		uint8_t sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_HS_INIT_DELEG_SIGNED_LEN] = { 0 };
 		uint8_t init_hash[MYCEL_CRYPTO_HASH_SIZE] = { 0 };
+
+		const bool use_deleg = mgr->has_delegation;
+		const size_t payload_len = use_deleg
+			? (size_t)MYCEL_SESSION_HS_INIT_DELEG_PAYLOAD_SIZE
+			: (size_t)MYCEL_SESSION_HS_INIT_PAYLOAD_SIZE;
+		const size_t signed_len = use_deleg
+			? (size_t)MYCEL_HS_INIT_DELEG_SIGNED_LEN
+			: (size_t)MYCEL_HS_INIT_SIGNED_LEN;
+		const size_t kem_off = use_deleg
+			? (size_t)MYCEL_HS_INIT_DELEG_OFF_KEM_PUB
+			: (size_t)MYCEL_HS_INIT_OFF_KEM_PUB;
+		const size_t sig_off = use_deleg
+			? (size_t)MYCEL_HS_INIT_DELEG_OFF_SIG
+			: (size_t)MYCEL_HS_INIT_OFF_SIG;
+		const MycelIdentityKeyPair* sign_kp = use_deleg ? &mgr->op_identity : &mgr->local_identity;
 
 		mycelSessionWriteU32Be(&payload[MYCEL_HS_INIT_OFF_CAPS], session->offered_caps);
 		memcpy(&payload[MYCEL_HS_INIT_OFF_NONCE], session->local_nonce, (size_t)MYCEL_CRYPTO_HASH_SIZE);
 		memcpy(&payload[MYCEL_HS_INIT_OFF_COOKIE], session->cookie, (size_t)MYCEL_CRYPTO_COOKIE_SIZE);
-		memcpy(&payload[MYCEL_HS_INIT_OFF_DSA_PUB], mgr->local_identity.pub_key, (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE);
-		memcpy(&payload[MYCEL_HS_INIT_OFF_KEM_PUB], session->ephemeral_kem.pub_key, (size_t)MYCEL_CRYPTO_KEM_PUBKEY_SIZE);
 
-		memcpy(sign_input, MYCEL_HS_INIT_DOMAIN, (size_t)MYCEL_HS_DOMAIN_LEN);
-		memcpy(&sign_input[MYCEL_HS_DOMAIN_LEN], payload, (size_t)MYCEL_HS_INIT_SIGNED_LEN);
+		output = MYCEL_SESSION_OK;
 
-		const MycelCryptoErr sig_err = mycelCryptoIdentitySign(
-			&mgr->local_identity,
-			sign_input,
-			sizeof(sign_input),
-			&payload[MYCEL_HS_INIT_OFF_SIG]
-		);
-		output = (sig_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
+		if (use_deleg) {
+			MycelWireWriter dw = {};
+			const bool encoded =
+				(mycelWireWriterInit(&dw, &payload[MYCEL_HS_INIT_DELEG_OFF_DELEG], (size_t)MYCEL_IDENTITY_DELEG_WIRE_SIZE) == MYCEL_WIRE_OK) &&
+				(mycelIdentityEncodeDelegation(&dw, &mgr->local_delegation) == MYCEL_IDENTITY_OK);
+			output = encoded ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_FRAME;
+		} else {
+			memcpy(&payload[MYCEL_HS_INIT_OFF_DSA_PUB], mgr->local_identity.pub_key, (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE);
+		}
 
 		if (output == MYCEL_SESSION_OK) {
-			const MycelCryptoErr hash_err = mycelCryptoHash(payload, sizeof(payload), init_hash);
+			memcpy(&payload[kem_off], session->ephemeral_kem.pub_key, (size_t)MYCEL_CRYPTO_KEM_PUBKEY_SIZE);
+			memcpy(sign_input, MYCEL_HS_INIT_DOMAIN, (size_t)MYCEL_HS_DOMAIN_LEN);
+			memcpy(&sign_input[MYCEL_HS_DOMAIN_LEN], payload, signed_len);
+
+			const MycelCryptoErr sig_err = mycelCryptoIdentitySign(
+				sign_kp,
+				sign_input,
+				(size_t)MYCEL_HS_DOMAIN_LEN + signed_len,
+				&payload[sig_off]
+			);
+			output = (sig_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
+		}
+
+		if (output == MYCEL_SESSION_OK) {
+			const MycelCryptoErr hash_err = mycelCryptoHash(payload, payload_len, init_hash);
 			output = (hash_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
 		}
 
 		if (output == MYCEL_SESSION_OK) {
-			const size_t required = mycelFrameWireSize((uint8_t)MYCEL_FLAG_DIRECT, (uint16_t)sizeof(payload));
+			const size_t required = mycelFrameWireSize((uint8_t)MYCEL_FLAG_DIRECT, (uint16_t)payload_len);
 			output = ((required > 0U) && (required <= out_cap)) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_BUFFER;
 		}
 
@@ -176,7 +270,7 @@ static MycelSessionErr mycelSessionEncodeHandshakeInit(
 					.type = MYCEL_FRAME_HANDSHAKE_INIT,
 					.flags = (uint8_t)MYCEL_FLAG_DIRECT,
 					.ttl = 1U,
-					.payload_len = (uint16_t)sizeof(payload),
+					.payload_len = (uint16_t)payload_len,
 					.seq_num = 0U,
 					.addresses = {},
 					.pow_nonce = 0ULL
@@ -204,6 +298,7 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 	MycelSessionManagerPtr mgr,
 	const MycelEndpoint* remote,
 	const uint8_t* payload,
+	bool is_delegated,
 	uint64_t now_ms,
 	uint8_t* out_reply_buf,
 	size_t reply_cap,
@@ -212,12 +307,22 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 	MycelSessionErr output = MYCEL_SESSION_ERR_NULL;
 
 	if ((mgr != nullptr) && (remote != nullptr) && (payload != nullptr) && (out_result != nullptr)) {
+		const size_t init_payload_len = is_delegated
+			? (size_t)MYCEL_SESSION_HS_INIT_DELEG_PAYLOAD_SIZE
+			: (size_t)MYCEL_SESSION_HS_INIT_PAYLOAD_SIZE;
+		const size_t init_signed_len = is_delegated
+			? (size_t)MYCEL_HS_INIT_DELEG_SIGNED_LEN
+			: (size_t)MYCEL_HS_INIT_SIGNED_LEN;
 		const uint32_t offered_caps = mycelSessionReadU32Be(&payload[MYCEL_HS_INIT_OFF_CAPS]);
 		const uint8_t* client_nonce = &payload[MYCEL_HS_INIT_OFF_NONCE];
 		const uint8_t* received_cookie = &payload[MYCEL_HS_INIT_OFF_COOKIE];
-		const uint8_t* remote_dsa_pub = &payload[MYCEL_HS_INIT_OFF_DSA_PUB];
-		const uint8_t* remote_kem_pub = &payload[MYCEL_HS_INIT_OFF_KEM_PUB];
-		const uint8_t* remote_sig = &payload[MYCEL_HS_INIT_OFF_SIG];
+		const uint8_t* remote_id_bytes = &payload[MYCEL_HS_INIT_OFF_DSA_PUB];
+		const uint8_t* remote_kem_pub = is_delegated
+			? &payload[MYCEL_HS_INIT_DELEG_OFF_KEM_PUB]
+			: &payload[MYCEL_HS_INIT_OFF_KEM_PUB];
+		const uint8_t* remote_sig = is_delegated
+			? &payload[MYCEL_HS_INIT_DELEG_OFF_SIG]
+			: &payload[MYCEL_HS_INIT_OFF_SIG];
 
 		const MycelCryptoErr cookie_err = mycelCryptoCookieVerify(
 			&mgr->cookie_secret,
@@ -276,19 +381,40 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 			output = MYCEL_SESSION_ERR_CRYPTO;
 		} else {
 			MycelPeerId remote_peer_id = { 0 };
-			uint8_t init_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_HS_INIT_SIGNED_LEN] = { 0 };
+			uint8_t remote_dsa_pub[MYCEL_CRYPTO_DSA_PUBKEY_SIZE] = { 0 };
+			uint8_t init_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_HS_INIT_DELEG_SIGNED_LEN] = { 0 };
 			uint8_t init_hash[MYCEL_CRYPTO_HASH_SIZE] = { 0 };
 			uint8_t shared_secret[MYCEL_CRYPTO_KEM_SECRET_SIZE] = { 0 };
-			uint8_t resp_payload[MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE] = { 0 };
-			uint8_t resp_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_HS_RESP_SIGNED_LEN] = { 0 };
-			uint8_t transcript_input[(size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE] = { 0 };
+			uint8_t resp_payload[MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE] = { 0 };
+			uint8_t resp_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_HS_RESP_DELEG_SIGNED_LEN] = { 0 };
+			uint8_t transcript_input[(size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE] = { 0 };
 			uint8_t transcript_hash[MYCEL_CRYPTO_HASH_SIZE] = { 0 };
 			MycelSessionKeys derived_keys = { 0 };
 			const uint32_t selected_caps = mgr->local_caps & offered_caps;
+			const bool resp_deleg = mgr->has_delegation;
+			const size_t resp_payload_len = resp_deleg
+				? (size_t)MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE
+				: (size_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE;
+			const size_t resp_signed_len = resp_deleg
+				? (size_t)MYCEL_HS_RESP_DELEG_SIGNED_LEN
+				: (size_t)MYCEL_HS_RESP_SIGNED_LEN;
+			const size_t resp_kem_off = resp_deleg
+				? (size_t)MYCEL_HS_RESP_DELEG_OFF_KEM_CT
+				: (size_t)MYCEL_HS_RESP_OFF_KEM_CT;
+			const size_t resp_sig_off = resp_deleg
+				? (size_t)MYCEL_HS_RESP_DELEG_OFF_SIG
+				: (size_t)MYCEL_HS_RESP_OFF_SIG;
+			const MycelIdentityKeyPair* resp_sign_kp = resp_deleg ? &mgr->op_identity : &mgr->local_identity;
 			size_t written = 0U;
 
-			const MycelCryptoErr pid_err = mycelCryptoDerivePeerId(remote_dsa_pub, &remote_peer_id);
-			output = (pid_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
+			output = mycelSessionVerifyRemoteIdentity(
+				mgr,
+				is_delegated,
+				remote_id_bytes,
+				now_ms,
+				&remote_peer_id,
+				remote_dsa_pub
+			);
 
 			if ((output == MYCEL_SESSION_OK) && mycelPeerIdEquals(&remote_peer_id, &mgr->local_identity.peer_id)) {
 				output = MYCEL_SESSION_ERR_SELF_PEER;
@@ -296,12 +422,12 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 
 			if (output == MYCEL_SESSION_OK) {
 				memcpy(init_sign_input, MYCEL_HS_INIT_DOMAIN, (size_t)MYCEL_HS_DOMAIN_LEN);
-				memcpy(&init_sign_input[MYCEL_HS_DOMAIN_LEN], payload, (size_t)MYCEL_HS_INIT_SIGNED_LEN);
+				memcpy(&init_sign_input[MYCEL_HS_DOMAIN_LEN], payload, init_signed_len);
 
 				const MycelCryptoErr ver_err = mycelCryptoIdentityVerify(
 					remote_dsa_pub,
 					init_sign_input,
-					sizeof(init_sign_input),
+					(size_t)MYCEL_HS_DOMAIN_LEN + init_signed_len,
 					remote_sig
 				);
 				if (ver_err == MYCEL_CRYPTO_ERR_VERIFY) {
@@ -312,14 +438,14 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 			}
 
 			if (output == MYCEL_SESSION_OK) {
-				const size_t required = mycelFrameWireSize((uint8_t)MYCEL_FLAG_DIRECT, (uint16_t)sizeof(resp_payload));
+				const size_t required = mycelFrameWireSize((uint8_t)MYCEL_FLAG_DIRECT, (uint16_t)resp_payload_len);
 				output = ((out_reply_buf != nullptr) && (required > 0U) && (required <= reply_cap))
 					? MYCEL_SESSION_OK
 					: MYCEL_SESSION_ERR_BUFFER;
 			}
 
 			if (output == MYCEL_SESSION_OK) {
-				const MycelCryptoErr h_err = mycelCryptoHash(payload, (size_t)MYCEL_SESSION_HS_INIT_PAYLOAD_SIZE, init_hash);
+				const MycelCryptoErr h_err = mycelCryptoHash(payload, init_payload_len, init_hash);
 				output = (h_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
 			}
 
@@ -334,7 +460,7 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 			if (output == MYCEL_SESSION_OK) {
 				const MycelCryptoErr kem_err = mycelCryptoKemEncapsulate(
 					remote_kem_pub,
-					&resp_payload[MYCEL_HS_RESP_OFF_KEM_CT],
+					&resp_payload[resp_kem_off],
 					shared_secret
 				);
 				output = (kem_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
@@ -342,30 +468,44 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 
 			if (output == MYCEL_SESSION_OK) {
 				mycelSessionWriteU32Be(&resp_payload[MYCEL_HS_RESP_OFF_CAPS], selected_caps);
-				memcpy(&resp_payload[MYCEL_HS_RESP_OFF_DSA_PUB], mgr->local_identity.pub_key, (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE);
+				if (resp_deleg) {
+					MycelWireWriter dw = {};
+					const bool encoded =
+						(mycelWireWriterInit(&dw, &resp_payload[MYCEL_HS_RESP_DELEG_OFF_DELEG], (size_t)MYCEL_IDENTITY_DELEG_WIRE_SIZE) == MYCEL_WIRE_OK) &&
+						(mycelIdentityEncodeDelegation(&dw, &mgr->local_delegation) == MYCEL_IDENTITY_OK);
+					output = encoded ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_FRAME;
+				} else {
+					memcpy(&resp_payload[MYCEL_HS_RESP_OFF_DSA_PUB], mgr->local_identity.pub_key, (size_t)MYCEL_CRYPTO_DSA_PUBKEY_SIZE);
+				}
+			}
 
+			if (output == MYCEL_SESSION_OK) {
 				memcpy(resp_sign_input, MYCEL_HS_RESP_DOMAIN, (size_t)MYCEL_HS_DOMAIN_LEN);
 				memcpy(&resp_sign_input[MYCEL_HS_DOMAIN_LEN], init_hash, (size_t)MYCEL_CRYPTO_HASH_SIZE);
 				memcpy(
 					&resp_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE],
 					resp_payload,
-					(size_t)MYCEL_HS_RESP_SIGNED_LEN
+					resp_signed_len
 				);
 
 				const MycelCryptoErr sig_err = mycelCryptoIdentitySign(
-					&mgr->local_identity,
+					resp_sign_kp,
 					resp_sign_input,
-					sizeof(resp_sign_input),
-					&resp_payload[MYCEL_HS_RESP_OFF_SIG]
+					(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE + resp_signed_len,
+					&resp_payload[resp_sig_off]
 				);
 				output = (sig_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
 			}
 
 			if (output == MYCEL_SESSION_OK) {
 				memcpy(transcript_input, init_hash, (size_t)MYCEL_CRYPTO_HASH_SIZE);
-				memcpy(&transcript_input[MYCEL_CRYPTO_HASH_SIZE], resp_payload, sizeof(resp_payload));
+				memcpy(&transcript_input[MYCEL_CRYPTO_HASH_SIZE], resp_payload, resp_payload_len);
 
-				const MycelCryptoErr th_err = mycelCryptoHash(transcript_input, sizeof(transcript_input), transcript_hash);
+				const MycelCryptoErr th_err = mycelCryptoHash(
+					transcript_input,
+					(size_t)MYCEL_CRYPTO_HASH_SIZE + resp_payload_len,
+					transcript_hash
+				);
 				output = (th_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
 			}
 
@@ -398,7 +538,7 @@ static MycelSessionErr mycelSessionHandleHandshakeInit(
 						.type = MYCEL_FRAME_HANDSHAKE_RESP,
 						.flags = (uint8_t)MYCEL_FLAG_DIRECT,
 						.ttl = 1U,
-						.payload_len = (uint16_t)sizeof(resp_payload),
+						.payload_len = (uint16_t)resp_payload_len,
 						.seq_num = 0U,
 						.addresses = {},
 						.pow_nonce = 0ULL
@@ -518,6 +658,7 @@ static MycelSessionErr mycelSessionHandleHandshakeResp(
 	MycelSessionManagerPtr mgr,
 	const MycelEndpoint* remote,
 	const uint8_t* payload,
+	bool is_delegated,
 	uint64_t now_ms,
 	MycelSessionRxResultPtr out_result
 ) {
@@ -534,15 +675,26 @@ static MycelSessionErr mycelSessionHandleHandshakeResp(
 			output = valid_state ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_STATE;
 		}
 
+		const size_t resp_payload_len = is_delegated
+			? (size_t)MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE
+			: (size_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE;
+		const size_t resp_signed_len = is_delegated
+			? (size_t)MYCEL_HS_RESP_DELEG_SIGNED_LEN
+			: (size_t)MYCEL_HS_RESP_SIGNED_LEN;
 		const uint32_t selected_caps = mycelSessionReadU32Be(&payload[MYCEL_HS_RESP_OFF_CAPS]);
-		const uint8_t* remote_dsa_pub = &payload[MYCEL_HS_RESP_OFF_DSA_PUB];
-		const uint8_t* kem_ct = &payload[MYCEL_HS_RESP_OFF_KEM_CT];
-		const uint8_t* remote_sig = &payload[MYCEL_HS_RESP_OFF_SIG];
+		const uint8_t* remote_id_bytes = &payload[MYCEL_HS_RESP_OFF_DSA_PUB];
+		const uint8_t* kem_ct = is_delegated
+			? &payload[MYCEL_HS_RESP_DELEG_OFF_KEM_CT]
+			: &payload[MYCEL_HS_RESP_OFF_KEM_CT];
+		const uint8_t* remote_sig = is_delegated
+			? &payload[MYCEL_HS_RESP_DELEG_OFF_SIG]
+			: &payload[MYCEL_HS_RESP_OFF_SIG];
 
 		MycelPeerId remote_peer_id = { 0 };
-		uint8_t resp_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_HS_RESP_SIGNED_LEN] = { 0 };
+		uint8_t remote_dsa_pub[MYCEL_CRYPTO_DSA_PUBKEY_SIZE] = { 0 };
+		uint8_t resp_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_HS_RESP_DELEG_SIGNED_LEN] = { 0 };
 		uint8_t shared_secret[MYCEL_CRYPTO_KEM_SECRET_SIZE] = { 0 };
-		uint8_t transcript_input[(size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE] = { 0 };
+		uint8_t transcript_input[(size_t)MYCEL_CRYPTO_HASH_SIZE + (size_t)MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE] = { 0 };
 		uint8_t transcript_hash[MYCEL_CRYPTO_HASH_SIZE] = { 0 };
 		MycelSessionKeys derived_keys = { 0 };
 
@@ -551,8 +703,14 @@ static MycelSessionErr mycelSessionHandleHandshakeResp(
 		}
 
 		if (output == MYCEL_SESSION_OK) {
-			const MycelCryptoErr pid_err = mycelCryptoDerivePeerId(remote_dsa_pub, &remote_peer_id);
-			output = (pid_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
+			output = mycelSessionVerifyRemoteIdentity(
+				mgr,
+				is_delegated,
+				remote_id_bytes,
+				now_ms,
+				&remote_peer_id,
+				remote_dsa_pub
+			);
 		}
 
 		if ((output == MYCEL_SESSION_OK) && mycelPeerIdEquals(&remote_peer_id, &mgr->local_identity.peer_id)) {
@@ -565,13 +723,13 @@ static MycelSessionErr mycelSessionHandleHandshakeResp(
 			memcpy(
 				&resp_sign_input[(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE],
 				payload,
-				(size_t)MYCEL_HS_RESP_SIGNED_LEN
+				resp_signed_len
 			);
 
 			const MycelCryptoErr ver_err = mycelCryptoIdentityVerify(
 				remote_dsa_pub,
 				resp_sign_input,
-				sizeof(resp_sign_input),
+				(size_t)MYCEL_HS_DOMAIN_LEN + (size_t)MYCEL_CRYPTO_HASH_SIZE + resp_signed_len,
 				remote_sig
 			);
 			if (ver_err == MYCEL_CRYPTO_ERR_VERIFY) {
@@ -588,9 +746,13 @@ static MycelSessionErr mycelSessionHandleHandshakeResp(
 
 		if (output == MYCEL_SESSION_OK) {
 			memcpy(transcript_input, session->init_transcript_hash, (size_t)MYCEL_CRYPTO_HASH_SIZE);
-			memcpy(&transcript_input[MYCEL_CRYPTO_HASH_SIZE], payload, (size_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE);
+			memcpy(&transcript_input[MYCEL_CRYPTO_HASH_SIZE], payload, resp_payload_len);
 
-			const MycelCryptoErr th_err = mycelCryptoHash(transcript_input, sizeof(transcript_input), transcript_hash);
+			const MycelCryptoErr th_err = mycelCryptoHash(
+				transcript_input,
+				(size_t)MYCEL_CRYPTO_HASH_SIZE + resp_payload_len,
+				transcript_hash
+			);
 			output = (th_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
 		}
 
@@ -659,6 +821,7 @@ MycelSessionErr mycelSessionManagerInit(
 		memset(mgr, 0, sizeof(*mgr));
 
 		mgr->local_identity = *local_identity;
+		mgr->has_delegation = false;
 		mgr->local_caps = local_caps;
 		mgr->handshake_timeout_ms = (uint64_t)MYCEL_SESSION_DEFAULT_HS_TIMEOUT_MS;
 		mgr->cookie_epoch_interval_ms = (uint64_t)MYCEL_SESSION_DEFAULT_COOKIE_EPOCH_MS;
@@ -670,11 +833,17 @@ MycelSessionErr mycelSessionManagerInit(
 		output = (c_err == MYCEL_CRYPTO_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_CRYPTO;
 
 		if (output == MYCEL_SESSION_OK) {
+			const MycelIdentityErr ic_err = mycelIdentityCacheInit(&mgr->identity_cache, capacity);
+			output = (ic_err == MYCEL_IDENTITY_OK) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_NOMEM;
+		}
+
+		if (output == MYCEL_SESSION_OK) {
 			mgr->sessions = (MycelSessionPtr)calloc(capacity, sizeof(MycelSession));
 			output = (mgr->sessions != nullptr) ? MYCEL_SESSION_OK : MYCEL_SESSION_ERR_NOMEM;
 		}
 
 		if (output != MYCEL_SESSION_OK) {
+			mycelIdentityCacheDestroy(&mgr->identity_cache);
 			mycelCryptoSecureZero(mgr, sizeof(*mgr));
 		}
 	}
@@ -682,8 +851,71 @@ MycelSessionErr mycelSessionManagerInit(
 	return output;
 }
 
+MycelSessionErr mycelSessionManagerSetLocalIdentity(
+	MycelSessionManagerPtr mgr,
+	const MycelLocalIdentity* local_id
+) {
+	MycelSessionErr output = MYCEL_SESSION_ERR_NULL;
+
+	if ((mgr != nullptr) && (local_id != nullptr)) {
+		output = mycelPeerIdEquals(&mgr->local_identity.peer_id, &local_id->root_kp.peer_id)
+			? MYCEL_SESSION_OK
+			: MYCEL_SESSION_ERR_AUTH;
+
+		if (output == MYCEL_SESSION_OK) {
+			mgr->op_identity = local_id->op_kp;
+			mgr->local_delegation = local_id->active_deleg;
+			mgr->has_delegation = true;
+		}
+	}
+
+	return output;
+}
+
+MycelSessionErr mycelSessionManagerRotateLocalKey(
+	MycelSessionManagerPtr mgr,
+	uint64_t now_sec,
+	uint64_t ttl_sec,
+	uint32_t grace_sec,
+	uint8_t flags
+) {
+	MycelSessionErr output = MYCEL_SESSION_ERR_NULL;
+
+	if (mgr != nullptr) {
+		MycelLocalIdentity temp = {};
+		temp.root_kp = mgr->local_identity;
+		if (mgr->has_delegation) {
+			temp.op_kp = mgr->op_identity;
+			temp.active_deleg = mgr->local_delegation;
+		}
+
+		const MycelIdentityErr r_err = mycelIdentityRotateOperationalKey(
+			&temp,
+			now_sec,
+			ttl_sec,
+			grace_sec,
+			flags
+		);
+
+		if (r_err == MYCEL_IDENTITY_OK) {
+			mycelCryptoSecureZero(&mgr->op_identity, sizeof(mgr->op_identity));
+			mgr->op_identity = temp.op_kp;
+			mgr->local_delegation = temp.active_deleg;
+			mgr->has_delegation = true;
+			output = MYCEL_SESSION_OK;
+		} else {
+			output = MYCEL_SESSION_ERR_CRYPTO;
+		}
+
+		mycelIdentityDestroyLocal(&temp);
+	}
+
+	return output;
+}
+
 void mycelSessionManagerDestroy(MycelSessionManagerPtr mgr) {
 	if (mgr != nullptr) {
+		mycelIdentityCacheDestroy(&mgr->identity_cache);
 		if (mgr->sessions != nullptr) {
 			mycelCryptoSecureZero(mgr->sessions, mgr->max_sessions * sizeof(MycelSession));
 			free(mgr->sessions);
@@ -947,12 +1179,15 @@ MycelSessionErr mycelSessionProcessIncoming(
 				}
 			} else if (is_direct &&
 				(decoded.header.type == MYCEL_FRAME_HANDSHAKE_INIT) &&
-				(decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_INIT_PAYLOAD_SIZE) &&
+				((decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_INIT_PAYLOAD_SIZE) ||
+					(decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_INIT_DELEG_PAYLOAD_SIZE)) &&
 				(decoded.payload != nullptr)) {
+				const bool is_deleg = (decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_INIT_DELEG_PAYLOAD_SIZE);
 				output = mycelSessionHandleHandshakeInit(
 					mgr,
 					remote,
 					decoded.payload,
+					is_deleg,
 					now_ms,
 					out_reply_buf,
 					reply_cap,
@@ -973,12 +1208,15 @@ MycelSessionErr mycelSessionProcessIncoming(
 				);
 			} else if (is_direct &&
 				(decoded.header.type == MYCEL_FRAME_HANDSHAKE_RESP) &&
-				(decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE) &&
+				((decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_RESP_PAYLOAD_SIZE) ||
+					(decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE)) &&
 				(decoded.payload != nullptr)) {
+				const bool is_deleg = (decoded.header.payload_len == (uint16_t)MYCEL_SESSION_HS_RESP_DELEG_PAYLOAD_SIZE);
 				output = mycelSessionHandleHandshakeResp(
 					mgr,
 					remote,
 					decoded.payload,
+					is_deleg,
 					now_ms,
 					out_result
 				);

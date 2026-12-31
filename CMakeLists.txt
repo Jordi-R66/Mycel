@@ -50,7 +50,9 @@ add_library(mycel SHARED
 	src/core/node.c
 	src/core/dht.c
 	src/core/crypto.c
-	src/core/transport.c
+	src/transport/transport.c
+	src/transport/tcp.c
+	src/transport/udp.c
 )
 set_target_properties(mycel PROPERTIES
 	VERSION ${PROJECT_VERSION}
@@ -218,4 +220,25 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME session_protocol COMMAND test_session)
+
+	add_executable(test_transport
+		$<TARGET_OBJECTS:mycel_common>
+		src/core/crypto.c
+		src/core/session.c
+		src/transport/transport.c
+		src/transport/udp.c
+		src/transport/tcp.c
+		tests/test_transport.c
+	)
+	target_include_directories(test_transport
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_transport
+		PRIVATE
+			OpenSSL::Crypto
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME transport_drivers COMMAND test_transport)
 endif()

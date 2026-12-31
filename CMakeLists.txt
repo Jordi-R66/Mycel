@@ -166,4 +166,20 @@ if(BUILD_TESTING)
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME ipc_protocol COMMAND test_ipc)
+
+	add_executable(test_crypto
+		src/core/crypto.c
+		tests/test_crypto.c
+	)
+	target_include_directories(test_crypto
+		PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	target_link_libraries(test_crypto
+		PRIVATE
+			OpenSSL::Crypto
+			PkgConfig::CMOCKA
+	)
+	add_test(NAME crypto_primitives COMMAND test_crypto)
 endif()

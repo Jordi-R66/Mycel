@@ -81,6 +81,74 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
+## Packaging, Service & Useful Commands
+
+### Build, Test & Package (`.deb`)
+
+Use the helper script to compile, run the test suite, and generate a Debian package under `build/`:
+
+```bash
+./scripts/build-deb.sh                # Build, test, and generate build/mycel-*.deb
+./scripts/build-deb.sh --clean        # Clean rebuild + package
+./scripts/build-deb.sh --install      # Build, package, reinstall .deb, and restart myceld
+```
+
+Inspect the generated package contents and metadata:
+
+```bash
+dpkg-deb -I build/mycel-*.deb
+dpkg-deb -c build/mycel-*.deb
+```
+
+### Systemd Service & Permissions
+
+Install the `.deb` and enable the daemon (runs as unprivileged user `mycel` with `AmbientCapabilities=CAP_NET_ADMIN` for automatic `mycel0` TAP creation):
+
+```bash
+sudo apt install ./build/mycel-*.deb
+sudo systemctl enable --now myceld
+```
+
+Allow your regular user to talk to the system daemon over `/run/mycel/myceld.sock`:
+
+```bash
+sudo usermod -aG mycel "$USER"
+newgrp mycel
+```
+
+Common service management and diagnostics:
+
+```bash
+sudo systemctl status myceld
+sudo systemctl reload myceld                    # Live SIGHUP config reload
+sudo systemctl restart myceld
+sudo journalctl -u myceld -n 50 --no-pager      # Daemon logs
+ip a show mycel0                                # Virtual TAP interface & IPv6 ULA
+```
+
+### CLI (`mycel-ctl`)
+
+```bash
+mycel-ctl instances                             # List local myceld IPC sockets
+mycel-ctl status                                # Show local Peer ID, interfaces, and status
+mycel-ctl peers                                 # List known DHT peers and link metrics
+mycel-ctl listen 4200                           # Bind and listen on application port 4200
+mycel-ctl send <PEER_ID_HEX> 4200 "hello"       # Send E2E-encrypted payload to port 4200
+```
+
+*(Pass `-s /path/to/myceld.sock` or set `MYCEL_SOCKET` to target a non-default daemon instance.)*
+
+### Wireshark Dissector (`0x88B5`)
+
+The `.deb` installs the Lua dissector automatically. For local development without installing the package:
+
+```bash
+mkdir -p ~/.local/lib/wireshark/plugins
+cp packaging/wireshark/mycel.lua ~/.local/lib/wireshark/plugins/
+```
+
+Capture on `mycel0` and filter with `mycel` or `mycel.dst_port == 4200`.
+
 ## Quickstart (Local 2-Node Mesh)
 
 1. **Start Node A:**

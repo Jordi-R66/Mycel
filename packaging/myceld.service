@@ -27,7 +27,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictRealtime=yes
 
-ExecStart=/usr/sbin/myceld -c /etc/mycel/myceld.conf
+ExecStart=/usr/sbin/myceld -c /etc/mycel/myceld.conf -s /run/mycel/myceld.sock -k /var/lib/mycel/identity.key
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3

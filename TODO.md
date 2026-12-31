@@ -27,11 +27,11 @@
 
 ## v0.3 - Configuration, Packaging, Service Lifecycle & Privilege Ergonomics
 
-- [ ] **GitHub CI pipeline:** Add a GitHub Actions workflow to build in Release mode, run `ctest`, check compiler warnings, and export `.deb` release artifacts.
-- [ ] **Debian `.deb` packaging:** Add packaging metadata (`debian/` or CPack DEB) for `myceld`, `mycel-ctl`, shared libraries, headers, and `postinst`/`prerm` hooks.
-- [ ] **Configuration file support:** Add a config file parser (e.g., `/etc/mycel/myceld.conf` and user config overridden by CLI flags) plus `SIGHUP` hot reload in `myceld`.
-- [ ] **Service lifecycle integration:** Ship a `systemd` unit (and optional `service` wrapper) supporting `enable`, `start`, `stop`, `restart`, `reload`, and `status`.
-- [ ] **Non-root TUN/TAP ergonomics (OpenVPN-like):** Support ambient capabilities (`AmbientCapabilities=CAP_NET_ADMIN`), `postinst` `setcap` / group policies, and an optional privileged fd-passing broker so users do not need full root sessions.
+- [x] **GitHub CI pipeline:** Add a GitHub Actions workflow to build in Release mode, run `ctest`, check compiler warnings, and export `.deb` release artifacts.
+- [x] **Debian `.deb` packaging:** Add packaging metadata (`debian/` or CPack DEB) for `myceld`, `mycel-ctl`, shared libraries, headers, and `postinst`/`prerm` hooks.
+- [x] **Configuration file support:** Add a config file parser (e.g., `/etc/mycel/myceld.conf` and user config overridden by CLI flags) plus `SIGHUP` hot reload in `myceld`.
+- [x] **Service lifecycle integration:** Ship a `systemd` unit (and optional `service` wrapper) supporting `enable`, `start`, `stop`, `restart`, `reload`, and `status`.
+- [x] **Non-root TUN/TAP ergonomics (OpenVPN-like):** Support ambient capabilities (`AmbientCapabilities=CAP_NET_ADMIN`), `postinst` `setcap` / group policies, and an optional privileged fd-passing broker so users do not need full root sessions.
 
 ## v0.3 - Identity Key Rotation & Virtual Group Nodes
 
@@ -42,7 +42,7 @@
 
 ## v0.3 - Wireshark Dissector, Routing & Passive Telemetry
 
-- [ ] **Wireshark Lua dissector:** Write a Lua dissector registered on EtherType `0x88B5` to inspect Mycel `src_port`, `dst_port`, and application payloads in Wireshark.
+- [x] **Wireshark Lua dissector:** Write a Lua dissector registered on EtherType `0x88B5` to inspect Mycel `src_port`, `dst_port`, and application payloads in Wireshark.
 - [x] Feed RTT samples from `MYCEL_FRAME_PING` / `MYCEL_FRAME_PONG` exchanges into `mycelDhtRecordLinkSample()`.
 - [x] Record congestion signals when `mycelTransportSend()` returns `MYCEL_TRANSPORT_ERR_WOULD_BLOCK`.
 - [x] Select relay next-hop in `node.c` using `mycelDhtComputeLinkCost()` among the closest Kademlia candidates.

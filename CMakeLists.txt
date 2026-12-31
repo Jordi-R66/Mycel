@@ -134,6 +134,9 @@ install(FILES packaging/myceld.conf
 install(FILES packaging/myceld.service
 	DESTINATION /lib/systemd/system
 )
+install(FILES packaging/wireshark/mycel.lua
+	DESTINATION ${CMAKE_INSTALL_DATADIR}/wireshark/plugins
+)
 
 set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "mycel")

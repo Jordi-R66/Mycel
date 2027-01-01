@@ -38,12 +38,24 @@
 
 ## v0.6+ - Multi-Path Resilience, Hardware Key Security & Advanced Cryptography
 
+### IP-Abstracted Native Transport, User-Space Egress & Diagnostics
+- [ ] **Dual-mode native transport (`Datagram` + `Reliable Stream`):** Extend E2E encrypted sessions in `libmycel` and `libmycel-client` with two multiplexed primitives over full 256-bit `PeerId` addressing (eliminating IPv6 ULA 120-bit truncation collision risks and `CAP_NET_ADMIN` / TAP requirements):
+  - [ ] **Unreliable Datagrams (`send_datagram`):** Zero-overhead best-effort delivery for real-time audio, video, and telemetry without Head-of-Line blocking.
+  - [ ] **Lightweight Reliable Streams (`open_stream`):** Ordered, loss-recovered byte streams using MTU-aligned framing, selective acknowledgments (**SACK** via 64-bit bitmap), RTT-based retransmission, and sliding-window flow control (`rwnd`) coupled to local Unix IPC backpressure.
+- [ ] **User-space Exit Nodes (Application-Layer Internet Egress):** Allow designated nodes to expose explicit `dst_port` egress policies that translate incoming E2E `PeerId` streams and datagrams (carrying target IPv4/IPv6 + port metadata) into standard outbound OS TCP/UDP sockets, avoiding kernel NAT (`MASQUERADE`), asymmetric routing rules, or root privileges on the exit host:
+  - [ ] **Signed DHT/Gossip Egress Discovery (`MYCEL_CAP_EGRESS`):** Publish ML-DSA-65 signed egress capability descriptors (IPv4/IPv6 support, region/ASN, policy digest) to deterministic DHT keys and gossip exchanges instead of network-wide broadcast flooding, supporting both explicit `egress_peer_id` pinning and `AUTO` selection.
+  - [ ] **Anti-Honeypot & Destination-Aware Egress Scoring:** Rank candidate exit nodes locally by combining trust weights (`Device Group` > trusted `GroupId` > public), unforgeable local path telemetry (`RTT`, loss), capped advertised load, and passive per-prefix/ASN reachability/throughput history without leaking target IPs prior to connection.
+  - [ ] **Fail-Safe CIDR Filtering & Identity Exceptions:** Block private, loopback, link-local (`169.254.0.0/16`), CGNAT, and IPv4-mapped IPv6 (`::ffff:0:0/96`) ranges by default on exit nodes (enforced post-DNS resolution to prevent DNS rebinding), with granular per-`PeerId` and per-`GroupId` CIDR allowlists for Zero-Trust bastion access.
+- [ ] **User-space PCAP capture & Wireshark `extcap` (`mycel-ctl capture`):** Stream decrypted E2E frames over the Unix IPC socket (gated by `SO_PEERCRED` ACLs) wrapped in standard PCAP headers (`DLT_EN10MB` / EtherType `0x88B5`), preserving full Wireshark Lua dissector visibility without requiring `mycel0` (or with IPv6 disabled in `mirror` mode).
+
 ### Cryptographic & Key Management Hardening
 - [ ] **Hardware-backed & encrypted key storage:** Seal `identity.key` using **TPM 2.0** when available, with an **Argon2id + AEAD** passphrase/keyfile fallback instead of plaintext `0600` key storage.
 - [ ] **Multi-Device Identity Binding (`Device Group ID`):** Implement a 1-to-N hierarchy where a master ML-DSA-65 root key signs secondary device `PeerId`s (`Cert_device`), supporting targeted per-device revocation, `DEVICE_BIND_ANNOUNCE` propagation, and redundant multi-device routing with automatic failover.
 - [ ] **Group Cryptographic Governance:** Add threshold **Multisig (ML-DSA-65)** for group administration without a single point of failure, generic `CHALLENGE_AUTH`/`CHALLENGE_RESP` frames, and distributed group re-keying (PQ TGDH / TreeKEM) with configurable *Backward Secrecy*.
 
-### Multi-Path, Hybrid NAT Traversal & Extreme Resilience
+### Topological Routing, Multi-Path & Extreme Resilience
+- [ ] **Blind E2E Bootstrapping & Adaptive TTL:** Support sending frames directly to out-of-table `PeerId`s without prior `FIND_NODE` lookups (avoiding communication intent leaks) via an ephemeral `E2E_HELLO` key-exchange bootstrap, paired with per-relay LRU loop-detection caches and per-destination adaptive TTL scaling (`TTL_EXCEEDED` feedback).
+- [ ] **Hybrid Topological & Distance-Vector Routing:** Complement flat XOR DHT routing (where cryptographic `PeerId` proximity does not guarantee physical reachability across constrained links) with local multi-hop neighbor reachability advertisements (signed Bloom filters / distance vectors), spanning-tree or landmark virtual coordinates, and bounded epidemic (*Spray-and-Wait*) fallback to escape XOR local minima.
 - [ ] **Multi-Path & Seamless Failover:** Decouple `MycelSession` from a single `remote_endpoint` so a node can maintain multiple concurrent transports (e.g., `eth-l2` + `udp` + `tcp`) to the same `PeerId` and fail over seamlessly without breaking anti-replay state.
 - [ ] **Full Hybrid ICE-like NAT Traversal:** Extend `src/core/nat.c` with STUN-like reflexive address discovery via bootstrap nodes, **TCP Simultaneous Open**, and an automated state machine switching between direct, hole-punched, and relayed (TURN-like) paths.
 - [ ] **Split-Brain Detection & Forced Bridging:** Detect DHT partitions via heartbeat/topology anomalies and trigger aggressive cross-partition reconnection (`BRIDGE_SYNC`) using persisted border endpoints.

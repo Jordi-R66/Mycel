@@ -17,6 +17,16 @@ The repository is structured as a single C monorepo producing four distinct targ
 * **`libmycel-client`**: A C shared library SDK (API v0.4.1) allowing external applications (C, Java via JNI/FFM, Python, etc.) to talk to a local `myceld` instance over Unix IPC without managing raw sockets or routing state.
 * **`mycel-ctl`**: A command-line utility (`/usr/bin/mycel-ctl`) built on `libmycel-client` to discover local instances, inspect node status, list peers, send messages to specific application ports, bind/listen for incoming traffic, and run on-demand diagnostic speedtests.
 
+### IP-Abstracted Transport, Topological Routing & User-Space Egress (Roadmap)
+
+While `mycel0` provides seamless IPv6 ULA (`fd00::/8`) integration on privileged Linux hosts, Mycel's application transport and routing architecture is designed to operate independently of IP:
+
+* **Full 256-bit `PeerId` Addressing:** Application traffic binds directly to cryptographic 256-bit `PeerId`s and 32-bit service ports rather than 120-bit truncated IPv6 ULA addresses, preserving full collision resistance and allowing unprivileged execution (containers, mobile, non-root daemons without `CAP_NET_ADMIN`).
+* **Multiplexed Datagram & Reliable Stream Modes:** Within a single E2E post-quantum session (`Relay Blindness` preserved), applications can choose between best-effort datagrams for real-time workloads and lightweight 64-bit SACK-based reliable streams with IPC-coupled flow control for ordered delivery.
+* **Blind Forwarding & Hybrid Topological Routing:** Because cryptographic `PeerId` hashes carry no physical topology information, Mycel combines flat XOR DHT routing with local neighbor reachability advertisements, virtual topological coordinates, per-relay LRU loop detection, adaptive TTL scaling, and blind `E2E_HELLO` key bootstrapping—allowing nodes to reach out-of-table peers across constrained topologies without leaking communication intent via `FIND_NODE` broadcasts.
+* **User-Space Exit Nodes with Zero-Trust CIDR Policies:** Internet egress is handled at the application layer by authorized exit nodes (`MYCEL_CAP_EGRESS`) discovered via signed DHT/gossip descriptors and ranked locally using trust weights, path telemetry, and passive destination reachability scoring. Exit nodes proxy E2E `PeerId` streams and datagrams to standard outbound OS sockets while enforcing default-deny private/bogon CIDR blocking with granular per-`PeerId` and per-`GroupId` exceptions—eliminating kernel NAT state, asymmetric routing complexity, and root privileges on the exit host.
+* **Rootless Packet Inspection:** Decrypted E2E frames can be exported as standard `0x88B5` PCAP streams over `SO_PEERCRED`-authenticated IPC (`mycel-ctl capture`), keeping full Wireshark dissector support without exposing a kernel TAP interface.
+
 ## Key Capabilities (v0.4.1)
 
 * **Layered Post-Quantum Cryptography (OpenSSL 3.5+):** ML-KEM-768 (FIPS 203), ML-DSA-65 (FIPS 204), ChaCha20-Poly1305 AEAD with 64-bit anti-replay window, SHA3-256 `PeerId` derivation, and systematic E2E node encryption with **relay blindness**.
@@ -96,4 +106,4 @@ For 3-node heterogeneous multi-hop labs (`UDP <-> TCP`), `mycel0` IPv6 tunneling
 
 ## License
 
-MSL 2.0
+MPL 2.0

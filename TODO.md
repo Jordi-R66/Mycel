@@ -1,10 +1,10 @@
 # Mycel Roadmap & TODO
 
-> Completed milestones (`v0.2.0` – `v0.4.1`) have been archived in the git history and release notes. This roadmap tracks upcoming networking, routing, diagnostics, and cryptographic features.
+> Completed milestones (`v0.2.0` - `v0.4.1`) have been archived in the git history and release notes. This roadmap tracks upcoming networking, routing, diagnostics, and cryptographic features.
 
 ---
 
-## v0.5 - Routing Robustness, Native Mesh Diagnostics & Traffic Control
+## v0.5 - Routing, Native Mesh Diagnostics, Traffic Control & Zero-Trust Access Control
 
 ### Routing & Virtual TAP (`mycel0`) Fixes
 - [ ] **Origin-fallback & reverse-path learning (`src/core/node.c`):** Integrate the `mycelNodeSelectNextHop()` origin fallback for asymmetric XOR topologies (leaf/star/tree) and add a reverse-path relay cache on E2E sessions so multi-hop replies always find a valid return path.
@@ -28,6 +28,11 @@
 - [ ] **Wire existing `libmycel` features into `myceld` / `mycel-ctl`:** Expose operational key rotation (`mycel-ctl rotate-key`), virtual group management (`mycel-ctl group ...`), and NAT hole-punching status/triggers over IPC.
 - [ ] **Persistent peer cache (`peers.dat`):** Persist known DHT contacts to disk and reload them automatically on `myceld` startup.
 - [ ] **Zero-Config LAN discovery:** Add optional UDP multicast / Ethernet L2 (`0x88B5`) broadcast discovery to auto-bootstrap peers on a local network without manual `-p` flags.
+
+### Zero-Trust Access Control & Local Hardening
+- [ ] **Per-peer & per-port ACLs (`default-deny`):** Enforce fine-grained authorization rules on `(PeerId, dst_port)` (including `MYCEL_PORT_TUN_IPV6` for `mycel0`), configurable in `/etc/mycel/myceld.conf` and hot-reloadable via `SIGHUP`, so authenticated peers can only reach explicitly permitted services.
+- [ ] **Local IPC hardening (`SO_PEERCRED`):** Verify client UID, GID, and PID on Unix domain socket connections (`/run/mycel/myceld.sock`) and enforce per-UID/per-process policies restricting which application ports or administrative opcodes (`rotate-key`, `speedtest`, `routes`) a local process is allowed to bind or invoke.
+- [ ] **Local TAP isolation (`mycel0`):** Add optional policy rules restricting which local UIDs or remote `PeerId`s may exchange IPv6 ULA traffic over the virtual `mycel0` interface.
 
 ---
 

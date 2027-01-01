@@ -18,7 +18,14 @@ typedef enum mycel_transport_const : uint32_t {
 	MYCEL_TRANSPORT_MAX_IFACES = 32,                                 ///< Maximum number of simultaneously active interfaces
 	MYCEL_TRANSPORT_IP4_ADDR_LEN = 7,                                ///< Canonical IPv4 endpoint payload length (ver + port + addr)
 	MYCEL_TRANSPORT_IP6_ADDR_LEN = 19,                               ///< Canonical IPv6 endpoint payload length (ver + port + addr)
+	MYCEL_TRANSPORT_ETH_ADDR_LEN = 6,                                ///< Canonical Ethernet L2 MAC address length in bytes
+	MYCEL_TRANSPORT_RAW_IP4_ADDR_LEN = 5,                            ///< Canonical Raw IPv4 endpoint payload length (ver + addr)
+	MYCEL_TRANSPORT_RAW_IP6_ADDR_LEN = 17,                           ///< Canonical Raw IPv6 endpoint payload length (ver + addr)
 	MYCEL_TRANSPORT_DEFAULT_PORT = 7777,                             ///< Default port for IP-based transports
+	MYCEL_TRANSPORT_DEFAULT_ETHERTYPE = 0x88B5,                      ///< Default IEEE 802 Local Experimental EtherType for L2
+	MYCEL_TRANSPORT_DEFAULT_IP_PROTO = 253,                          ///< Default RFC 3692 experimental IP protocol number for L3
+	MYCEL_TRANSPORT_L2_WIRE_MTU = 1500,                              ///< Maximum single-fragment payload size on Ethernet L2
+	MYCEL_TRANSPORT_L3_WIRE_MTU = 1460,                              ///< Maximum single-fragment payload size on Raw IP L3
 	MYCEL_TRANSPORT_DEFAULT_MTU = MYCEL_SESSION_MAX_WIRE_FRAME_SIZE, ///< Default maximum wire frame payload supported (16481 bytes)
 	MYCEL_TRANSPORT_TCP_FRAME_HDR_SIZE = 4,                          ///< Big-Endian uint32 length prefix used for TCP stream framing
 	MYCEL_TRANSPORT_TCP_MAX_CONNS = 64,                              ///< Maximum concurrent peer TCP connections per interface
@@ -50,12 +57,12 @@ typedef struct mycel_net_iface MycelNetIface, * MycelNetIfacePtr;
 
 /// Declarative configuration used to attach a local interface with a base protocol.
 typedef struct mycel_iface_config {
-	MycelTransportKind protocol;                      ///< Base transport protocol (UDP, TCP, ETHERNET_L2, RAW_IP_L3)
-	char ifname[MYCEL_TRANSPORT_MAX_IFNAME_LEN];      ///< Optional Linux interface name (empty = bind all interfaces)
+	MycelTransportKind protocol;                       ///< Base transport protocol (UDP, TCP, ETHERNET_L2, RAW_IP_L3)
+	char ifname[MYCEL_TRANSPORT_MAX_IFNAME_LEN];       ///< Optional Linux interface name (required for ETHERNET_L2)
 	char bind_addr[MYCEL_TRANSPORT_MAX_BIND_ADDR_LEN]; ///< Optional local IPv4/IPv6 bind literal (empty = 0.0.0.0)
-	uint16_t port;                                    ///< Local port (0 = ephemeral kernel-assigned port)
-	uint16_t protocol_param;                          ///< Driver-specific parameter (EtherType for L2, IP proto for L3)
-	uint32_t mtu;                                     ///< Maximum wire frame size (0 = driver default)
+	uint16_t port;                                     ///< Local port (0 = ephemeral kernel-assigned port)
+	uint16_t protocol_param;                           ///< Driver-specific parameter (EtherType for L2, IP proto for L3)
+	uint32_t mtu;                                      ///< Maximum wire frame size (0 = driver default)
 } MycelIfaceConfig, * MycelIfaceConfigPtr;
 
 /// Polymorphic driver vtable implemented by each concrete transport protocol.
@@ -140,6 +147,12 @@ const MycelTransportOps* mycelTransportUdpOps(void);
 
 /// Returns the built-in TCP transport driver vtable.
 const MycelTransportOps* mycelTransportTcpOps(void);
+
+/// Returns the built-in raw Ethernet L2 (AF_PACKET) transport driver vtable.
+const MycelTransportOps* mycelTransportEthL2Ops(void);
+
+/// Returns the built-in raw IP L3 (SOCK_RAW) transport driver vtable.
+const MycelTransportOps* mycelTransportRawIpOps(void);
 
 /// Initializes a transport manager with zero active interfaces.
 MycelTransportErr mycelTransportManagerInit(MycelTransportManagerPtr mgr);

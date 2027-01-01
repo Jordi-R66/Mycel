@@ -288,8 +288,8 @@ static void testTransportRegistryManagerAndEndpoints(void** state) {
 	assert_non_null(mycelTransportGetOps(MYCEL_TRANSPORT_TCP));
 	assert_false(mycelTransportGetOps(MYCEL_TRANSPORT_UDP)->is_stream);
 	assert_true(mycelTransportGetOps(MYCEL_TRANSPORT_TCP)->is_stream);
-	assert_null(mycelTransportGetOps(MYCEL_TRANSPORT_ETHERNET_L2));
-	assert_null(mycelTransportGetOps(MYCEL_TRANSPORT_RAW_IP_L3));
+	assert_non_null(mycelTransportGetOps(MYCEL_TRANSPORT_ETHERNET_L2));
+	assert_non_null(mycelTransportGetOps(MYCEL_TRANSPORT_RAW_IP_L3));
 	assert_null(mycelTransportGetOps(MYCEL_TRANSPORT_UNKNOWN));
 
 	assert_int_equal((int)mycelTransportManagerInit(nullptr), (int)MYCEL_TRANSPORT_ERR_NULL);
@@ -302,8 +302,11 @@ static void testTransportRegistryManagerAndEndpoints(void** state) {
 	cfg.protocol = MYCEL_TRANSPORT_UNKNOWN;
 	assert_int_equal((int)mycelTransportAddIface(&mgr, &cfg, &udp_iface), (int)MYCEL_TRANSPORT_ERR_INVALID_ARG);
 
-	cfg.protocol = MYCEL_TRANSPORT_ETHERNET_L2;
+	cfg.protocol = (MycelTransportKind)99;
 	assert_int_equal((int)mycelTransportAddIface(&mgr, &cfg, &udp_iface), (int)MYCEL_TRANSPORT_ERR_UNSUPPORTED);
+
+	cfg.protocol = MYCEL_TRANSPORT_ETHERNET_L2;
+	assert_int_equal((int)mycelTransportAddIface(&mgr, &cfg, &udp_iface), (int)MYCEL_TRANSPORT_ERR_INVALID_ARG);
 
 	cfg.protocol = MYCEL_TRANSPORT_UDP;
 	memcpy(cfg.bind_addr, "not-an-ip", 10U);
@@ -350,6 +353,63 @@ static void testTransportRegistryManagerAndEndpoints(void** state) {
 
 	mycelTransportManagerDestroy(&mgr);
 	assert_int_equal((uintmax_t)mgr.active_count, (uintmax_t)0U);
+}
+
+static void testTransportL2AndRawIpEndpoints(void** state) {
+	(void)state;
+
+	const MycelNetIface mock_eth = {
+		.iface_id = 10U,
+		.fd = -1,
+		.protocol = MYCEL_TRANSPORT_ETHERNET_L2,
+		.ops = mycelTransportGetOps(MYCEL_TRANSPORT_ETHERNET_L2),
+		.mtu = (uint32_t)MYCEL_TRANSPORT_DEFAULT_MTU,
+		.is_open = true
+	};
+	const MycelNetIface mock_raw = {
+		.iface_id = 11U,
+		.fd = -1,
+		.protocol = MYCEL_TRANSPORT_RAW_IP_L3,
+		.ops = mycelTransportGetOps(MYCEL_TRANSPORT_RAW_IP_L3),
+		.mtu = (uint32_t)MYCEL_TRANSPORT_DEFAULT_MTU,
+		.is_open = true
+	};
+
+	MycelEndpoint ep_eth = {};
+	MycelEndpoint ep_eth_alt = {};
+	MycelEndpoint ep_raw4 = {};
+	MycelEndpoint ep_raw4_alt = {};
+	MycelEndpoint ep_raw6 = {};
+	char fmt_buf[MYCEL_MAX_ENDPOINT_LEN] = {};
+	char tiny_buf[8] = {};
+
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_eth, "eth-l2://aa:bb:cc:dd:ee:ff", &ep_eth), (int)MYCEL_TRANSPORT_OK);
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_eth, "AA:BB:CC:DD:EE:FF", &ep_eth_alt), (int)MYCEL_TRANSPORT_OK);
+	assert_true(mycelEndpointEquals(&ep_eth, &ep_eth_alt));
+	assert_memory_equal(ep_eth.addr_hash, ep_eth_alt.addr_hash, (size_t)MYCEL_CRYPTO_HASH_SIZE);
+	assert_int_equal((int)mycelTransportFormatEndpoint(&ep_eth, fmt_buf, sizeof(fmt_buf)), (int)MYCEL_TRANSPORT_OK);
+	assert_string_equal(fmt_buf, "eth-l2://aa:bb:cc:dd:ee:ff");
+	assert_int_equal((int)mycelTransportFormatEndpoint(&ep_eth, tiny_buf, sizeof(tiny_buf)), (int)MYCEL_TRANSPORT_ERR_BUFFER);
+
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_eth, "eth-l2://aa:bb:cc:dd:ee", &ep_eth), (int)MYCEL_TRANSPORT_ERR_ADDR_FORMAT);
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_eth, "eth-l2://zz:bb:cc:dd:ee:ff", &ep_eth), (int)MYCEL_TRANSPORT_ERR_ADDR_FORMAT);
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_eth, "eth-l2://aa-bb-cc-dd-ee-ff", &ep_eth), (int)MYCEL_TRANSPORT_ERR_ADDR_FORMAT);
+
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_raw, "raw-ip://198.51.100.42", &ep_raw4), (int)MYCEL_TRANSPORT_OK);
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_raw, "198.51.100.42", &ep_raw4_alt), (int)MYCEL_TRANSPORT_OK);
+	assert_true(mycelEndpointEquals(&ep_raw4, &ep_raw4_alt));
+	assert_memory_equal(ep_raw4.addr_hash, ep_raw4_alt.addr_hash, (size_t)MYCEL_CRYPTO_HASH_SIZE);
+	assert_int_equal((int)mycelTransportFormatEndpoint(&ep_raw4, fmt_buf, sizeof(fmt_buf)), (int)MYCEL_TRANSPORT_OK);
+	assert_string_equal(fmt_buf, "raw-ip://198.51.100.42");
+	assert_int_equal((int)mycelTransportFormatEndpoint(&ep_raw4, tiny_buf, sizeof(tiny_buf)), (int)MYCEL_TRANSPORT_ERR_BUFFER);
+
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_raw, "raw-ip://[2001:db8::42]", &ep_raw6), (int)MYCEL_TRANSPORT_OK);
+	assert_int_equal((int)mycelTransportFormatEndpoint(&ep_raw6, fmt_buf, sizeof(fmt_buf)), (int)MYCEL_TRANSPORT_OK);
+	assert_string_equal(fmt_buf, "raw-ip://[2001:db8::42]");
+
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_raw, "udp://198.51.100.42", &ep_raw4), (int)MYCEL_TRANSPORT_ERR_ADDR_FORMAT);
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_raw, "raw-ip://not-an-ip", &ep_raw4), (int)MYCEL_TRANSPORT_ERR_ADDR_FORMAT);
+	assert_int_equal((int)mycelTransportParseEndpoint(&mock_raw, "raw-ip://[2001:db8::42", &ep_raw6), (int)MYCEL_TRANSPORT_ERR_ADDR_FORMAT);
 }
 
 static void testTransportUdpLoopbackAndTruncation(void** state) {
@@ -534,6 +594,7 @@ static void testTransportEndToEndHandshakeTcp(void** state) {
 int main(void) {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(testTransportRegistryManagerAndEndpoints),
+		cmocka_unit_test(testTransportL2AndRawIpEndpoints),
 		cmocka_unit_test(testTransportUdpLoopbackAndTruncation),
 		cmocka_unit_test(testTransportTcpCoalescedAndBidirectional),
 		cmocka_unit_test(testTransportEndToEndHandshakeUdp),

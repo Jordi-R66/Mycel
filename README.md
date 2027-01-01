@@ -2,18 +2,18 @@
 
 **Mycel** is a low-level, transport-agnostic peer-to-peer mesh networking stack written in C23 for Linux. It decouples cryptographic node identity and routing from underlying network interfaces, allowing peers to exchange authenticated, post-quantum encrypted frames seamlessly across multiple transports.
 
-> **Status:** **v0.3.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, UDP/TCP multi-interface transports, Kademlia DHT with passive telemetry (`RTT`, `ACK_REQ` loss, `burst_bps`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and GitHub Actions CI are implemented and verified (11/11 CMocka test suites passing).
+> **Status:** **v0.4.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**Raw Ethernet `AF_PACKET`**, **Raw IP `SOCK_RAW`**, **UDP**, **TCP**) with automatic MTU fragmentation/reassembly, Kademlia DHT with passive telemetry (`RTT`, `ACK_REQ` loss, `burst_bps`), on-demand diagnostic speedtest (`MYCEL_CAP_DIAG` + `mycel-ctl speedtest`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases are implemented and verified (13/13 CMocka test suites passing).
 
 ## Architecture
 
 The repository is structured as a single C monorepo producing four distinct targets:
 
-* **`libmycel`**: The core protocol engine. Implements the binary wire format, frame codecs, post-quantum cryptographic handshakes and sessions (hop-by-hop + E2E), decoupled identity delegation/rotation, virtual group nodes, Kademlia DHT routing with passive link metrics, and multi-interface transport drivers.
-* **`myceld`**: A lightweight background daemon built on `libmycel`. It multiplexes network sockets, a virtual Linux TAP device (`mycel0`, ...), timers, signals (`SIGHUP` hot reload), and a local Unix domain socket IPC server inside a single `epoll` reactor, handles application port binding/demultiplexing, and drops privileges/capabilities (`libcap-ng`) after opening interfaces.
-* **`libmycel-client`**: A C shared library SDK allowing external applications (C, Java via JNI/FFM, Python, etc.) to talk to a local `myceld` instance over Unix IPC without managing raw sockets or routing state.
-* **`mycel-ctl`**: A command-line utility built on `libmycel-client` to discover local instances, inspect node status, list peers, send messages to specific application ports, and bind/listen for incoming traffic.
+* **`libmycel`**: The core protocol engine. Implements the binary wire format, frame codecs, post-quantum cryptographic handshakes and sessions (hop-by-hop + E2E), decoupled identity delegation/rotation, virtual group nodes, on-demand diagnostic speedtest, Kademlia DHT routing with passive link metrics, transport-level fragmentation, and multi-interface L2/L3/L4 transport drivers.
+* **`myceld`**: A lightweight background daemon built on `libmycel`. It multiplexes network sockets, a virtual Linux TAP device (`mycel0`, ...), timers, signals (`SIGHUP` hot reload), and a local Unix domain socket IPC server inside a single `epoll` reactor, handles application port binding/demultiplexing and async speedtest sessions, and drops privileges/capabilities (`libcap-ng`) after opening interfaces.
+* **`libmycel-client`**: A C shared library SDK (API v0.4.0) allowing external applications (C, Java via JNI/FFM, Python, etc.) to talk to a local `myceld` instance over Unix IPC without managing raw sockets or routing state.
+* **`mycel-ctl`**: A command-line utility built on `libmycel-client` to discover local instances, inspect node status, list peers, send messages to specific application ports, bind/listen for incoming traffic, and run on-demand diagnostic speedtests.
 
-## Implemented Features (v0.3.0)
+## Implemented Features (v0.4.0)
 
 * **Layered Post-Quantum Cryptography (OpenSSL 3.5+):**
   * **ML-KEM-768 (FIPS 203)** for ephemeral key establishment.
@@ -28,7 +28,15 @@ The repository is structured as a single C monorepo producing four distinct targ
   * Group-level 256-bit `GroupId` decoupled from group encryption keys and rotation epochs (`src/core/group.{h,c}`), preserving 1-to-1 `MycelSession` anti-replay spaces.
   * Selectable per-group architectures: **Sender Keys**, **Shared Epoch Key**, and **E2E Fan-out** (direct or via coordinator).
   * Explicit sender masking policies (`MYCEL_MASK_NONE`, `MYCEL_MASK_GROUP_ALIAS`, `MYCEL_MASK_EXIT_RELAY`) without spoofing `src_peer_id` in `node.c`.
-* **Multi-Interface L4 Transports:** Non-blocking **UDP** and **TCP** (IPv4/IPv6) drivers running concurrently on a single node, with dynamic interface management and outbound-only ephemeral UDP port mode (`-o`).
+* **Multi-Interface L2 / L3 / L4 Transports & Fragmentation:**
+  * Non-blocking **UDP** and **TCP** (IPv4/IPv6) drivers running concurrently on a single node, with dynamic interface management and outbound-only ephemeral UDP port mode (`-o`).
+  * **Raw Ethernet L2 (`src/transport/eth_l2.c`):** `AF_PACKET` (`SOCK_DGRAM`) driver with configurable EtherType (default `0x88B5`) and `eth-l2://aa:bb:cc:dd:ee:ff` endpoints for zero-configuration local mesh links.
+  * **Raw IP L3 (`src/transport/raw_ip.c`):** `SOCK_RAW` IPv4/IPv6 driver with configurable IP protocol number (default `253`) and `raw-ip://<ip>` endpoints.
+  * **Transport-Level Fragmentation (`src/transport/fragment.{h,c}`):** 12-byte fragment header, MTU-bounded segmentation (1500B L2 / 1460B L3), and 32-slot out-of-order reassembler with duplicate bitmask filtering and 5s timeout eviction to carry ~11.8 KB post-quantum handshakes over standard MTUs.
+* **On-Demand Diagnostic Speedtest (`src/core/diag.{h,c}`):**
+  * `MYCEL_FRAME_EXTENDED` (`0x0F`) sub-opcodes (`DIAG_SPEEDTEST_REQ`, `DIAG_SPEEDTEST_DATA`, `DIAG_SPEEDTEST_RESULT`) strictly gated behind negotiated `MYCEL_CAP_DIAG`.
+  * Default-deny responder policy hot-reloadable via `SIGHUP`, optional peer allowlist, immediate allocation-free rejection, and anti-abuse guards (hard byte/duration caps, single concurrent session, per-peer cooldown).
+  * Full IPC (`SPEEDTEST_REQ`/`SPEEDTEST_RESP`), `libmycel-client` (`mycelClientSpeedtest()`), and CLI (`mycel-ctl speedtest <peer_hex>`) integration.
 * **Kademlia DHT, Multi-Hop Relaying & Passive Telemetry:**
   * 256-bucket Kademlia routing table with LRU eclipse-resistant replacement and anti-poisoning `FIND_NODE` / `FIND_NODE_RESP` handling.
   * Passive link telemetry: EWMA RTT via `PING`/`PONG` and `MYCEL_FLAG_ACK_REQ`/`ACK`, packet loss tracking on unacknowledged frames, `WOULD_BLOCK` congestion signaling, and passive burst throughput estimation (`burst_bps`) across back-to-back frames without averaging idle traffic.
@@ -41,17 +49,10 @@ The repository is structured as a single C monorepo producing four distinct targ
   * 32-bit application ports (`src_port`, `dst_port`) with exclusive IPC port ownership (`BIND_REQ` / `UNBIND_REQ`).
   * Structured key=value configuration (`/etc/mycel/myceld.conf` or XDG user config) with CLI override precedence and `SIGHUP` live reload.
   * Automatic persistent identity storage by default (`-e` for RAM-only ephemeral mode), unified XDG/system IPC socket resolution, and `mycel-ctl instances` discovery.
-  * `systemd` service unit (`packaging/myceld.service`) running unprivileged with `AmbientCapabilities=CAP_NET_ADMIN`, Debian `.deb` packaging via CPack (`postinst`/`prerm`), and GitHub Actions CI pipeline.
+  * `systemd` service unit (`packaging/myceld.service`) running unprivileged with `AmbientCapabilities=CAP_NET_ADMIN`, Debian `.deb` packaging via CPack (`postinst`/`prerm`), and GitHub Actions CI pipeline publishing `.deb` + `SHA256SUMS.txt` on tagged releases.
 
-## Planned Features (Roadmap - v0.4+)
+## Planned Features (Roadmap)
 
-* **On-Demand Diagnostic Speedtest:**
-  * `MYCEL_FRAME_EXTENDED` (`0x0F`) sub-opcodes (`DIAG_SPEEDTEST_REQ`, `DIAG_SPEEDTEST_DATA`, `DIAG_SPEEDTEST_RESULT`) gated behind negotiated `MYCEL_CAP_DIAG` (disabled by default).
-  * Configurable refusal policies, peer allowlists, responder anti-abuse guards (byte/duration caps, cooldowns), `SIGHUP` hot toggle, and `mycel-ctl speedtest <peer_id>`.
-* **Low-Level Transports (L2 / L3) & Fragmentation:**
-  * Raw Ethernet (`AF_PACKET`, L2) for zero-configuration local mesh links without an IP stack.
-  * Raw IP (`SOCK_RAW`, L3) for direct IPv4/IPv6 encapsulation.
-  * Transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry post-quantum handshakes over 1500-byte MTUs.
 * **Advanced Routing & Security:**
   * S/Kademlia hardening (identity proof-of-work and disjoint lookup paths) and NAT traversal / hole punching.
 
@@ -125,11 +126,12 @@ ip a show mycel0                                # Virtual TAP interface & IPv6 U
 ### CLI (`mycel-ctl`)
 
 ```bash
-mycel-ctl instances                             # List local myceld IPC sockets
-mycel-ctl status                                # Show local Peer ID, interfaces, and status
-mycel-ctl peers                                 # List known DHT peers and link metrics
-mycel-ctl listen 4200                           # Bind and listen on application port 4200
-mycel-ctl send <PEER_ID_HEX> 4200 "hello"       # Send E2E-encrypted payload to port 4200
+mycel-ctl instances                                     # List local myceld IPC sockets
+mycel-ctl status                                        # Show local Peer ID, interfaces, and status
+mycel-ctl peers                                         # List known DHT peers and link metrics
+mycel-ctl listen 4200                                   # Bind and listen on application port 4200
+mycel-ctl send <PEER_ID_HEX> 4200 "hello"               # Send E2E-encrypted payload to port 4200
+mycel-ctl speedtest <PEER_ID_HEX> [duration_ms] [bytes] # Run an on-demand diagnostic speedtest
 ```
 
 *(Pass `-s /path/to/myceld.sock` or set `MYCEL_SOCKET` to target a non-default daemon instance.)*

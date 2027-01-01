@@ -51,18 +51,18 @@
 
 ## v0.4 - On-Demand Diagnostic Speedtest
 
-- [ ] Define `MYCEL_FRAME_EXTENDED` (`0x0F`) sub-opcodes:
-  - [ ] `DIAG_SPEEDTEST_REQ` (requested duration, direction, max bytes).
-  - [ ] `DIAG_SPEEDTEST_DATA` (sequenced test payload).
-  - [ ] `DIAG_SPEEDTEST_RESULT` (measured RX/TX throughput, loss, jitter, RTT min/avg/max).
-- [ ] Gate execution strictly behind negotiated `MYCEL_CAP_DIAG` (configurable, disabled by default on constrained nodes).
-- [ ] Add configurable refusal policy: allow disabling/refusing incoming speedtest requests (and optional peer allowlists), rejecting `DIAG_SPEEDTEST_REQ` immediately without allocating diagnostic state, returning a policy-denial status, and supporting hot toggle via `SIGHUP`.
-- [ ] Enforce responder anti-abuse guards: hard cap on bytes per test, max duration (e.g., 5s), single concurrent diagnostic session, and per-peer cooldown.
-- [ ] Expose IPC opcodes and `mycel-ctl speedtest <peer_id>` command in `libmycel-client` and `src/ctl/main.c`.
+- [x] Define `MYCEL_FRAME_EXTENDED` (`0x0F`) sub-opcodes:
+  - [x] `DIAG_SPEEDTEST_REQ` (requested duration, direction, max bytes).
+  - [x] `DIAG_SPEEDTEST_DATA` (sequenced test payload).
+  - [x] `DIAG_SPEEDTEST_RESULT` (measured RX/TX throughput, loss, jitter, RTT min/avg/max).
+- [x] Gate execution strictly behind negotiated `MYCEL_CAP_DIAG` (configurable, disabled by default on constrained nodes).
+- [x] Add configurable refusal policy: allow disabling/refusing incoming speedtest requests (and optional peer allowlists), rejecting `DIAG_SPEEDTEST_REQ` immediately without allocating diagnostic state, returning a policy-denial status, and supporting hot toggle via `SIGHUP`.
+- [x] Enforce responder anti-abuse guards: hard cap on bytes per test, max duration (e.g., 5s), single concurrent diagnostic session, and per-peer cooldown.
+- [x] Expose IPC opcodes and `mycel-ctl speedtest <peer_id>` command in `libmycel-client` and `src/ctl/main.c`.
 
 ## v0.4 - Additional Transports & Fragmentation
 
-- [ ] Implement `src/transport/eth_l2.c` (`MYCEL_TRANSPORT_ETHERNET_L2` via `AF_PACKET`).
-- [ ] Implement `src/transport/raw_ip.c` (`MYCEL_TRANSPORT_RAW_IP_L3` via `SOCK_RAW`).
-- [ ] Implement transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry PQ handshake frames (~6.5 KB) over 1500-byte L2/L3 MTUs.
+- [x] Implement `src/transport/eth_l2.c` (`MYCEL_TRANSPORT_ETHERNET_L2` via `AF_PACKET`).
+- [x] Implement `src/transport/raw_ip.c` (`MYCEL_TRANSPORT_RAW_IP_L3` via `SOCK_RAW`).
+- [x] Implement transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry PQ handshake frames (~6.5 KB) over 1500-byte L2/L3 MTUs.
 - [ ] Add S/Kademlia hardening (identity PoW, disjoint lookup paths) and NAT hole punching.

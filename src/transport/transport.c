@@ -87,6 +87,12 @@ const MycelTransportOps* mycelTransportGetOps(MycelTransportKind kind) {
 	case MYCEL_TRANSPORT_TCP:
 		ops = mycelTransportTcpOps();
 		break;
+	case MYCEL_TRANSPORT_ETHERNET_L2:
+		ops = mycelTransportEthL2Ops();
+		break;
+	case MYCEL_TRANSPORT_RAW_IP_L3:
+		ops = mycelTransportRawIpOps();
+		break;
 	default:
 		break;
 	}

@@ -58,6 +58,8 @@ add_library(mycel SHARED
 	src/transport/transport.c
 	src/transport/tcp.c
 	src/transport/udp.c
+	src/transport/eth_l2.c
+	src/transport/raw_ip.c
 	src/transport/fragment.c
 )
 set_target_properties(mycel PROPERTIES
@@ -266,6 +268,9 @@ if(BUILD_TESTING)
 		src/transport/transport.c
 		src/transport/udp.c
 		src/transport/tcp.c
+		src/transport/eth_l2.c
+		src/transport/raw_ip.c
+		src/transport/fragment.c
 		tests/test_transport.c
 	)
 	target_include_directories(test_transport
@@ -307,6 +312,9 @@ if(BUILD_TESTING)
 		src/transport/transport.c
 		src/transport/udp.c
 		src/transport/tcp.c
+		src/transport/eth_l2.c
+		src/transport/raw_ip.c
+		src/transport/fragment.c
 		tests/test_node.c
 	)
 	target_include_directories(test_node

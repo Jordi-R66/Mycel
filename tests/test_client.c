@@ -352,7 +352,7 @@ static void testClientApiAndInvalidArgs(void** state) {
 	size_t count = 0U;
 	const uint8_t payload[4] = { 1U, 2U, 3U, 4U };
 
-	assert_int_equal((uintmax_t)mycelApiVersion(), (uintmax_t)0x000400U);
+	assert_int_equal((uintmax_t)mycelApiVersion(), (uintmax_t)0x000401U);
 	assert_string_equal(mycelErrStr(MYCEL_OK), "Success");
 	assert_string_equal(mycelErrStr(MYCEL_ERR_PEER_NOT_FOUND), "Peer not found");
 	assert_string_equal(mycelErrStr((MycelErr)-99), "Unknown error");

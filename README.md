@@ -2,7 +2,11 @@
 
 **Mycel** is a low-level, transport-agnostic peer-to-peer mesh networking stack written in C23 for Linux. It decouples cryptographic node identity and routing from underlying network interfaces, allowing peers to exchange authenticated, post-quantum encrypted frames seamlessly across multiple transports.
 
-> **Status:** **v0.4.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**Raw Ethernet `AF_PACKET`**, **Raw IP `SOCK_RAW`**, **UDP**, **TCP**) with automatic MTU fragmentation/reassembly, S/Kademlia-hardened DHT (identity PoW, disjoint lookup paths) with passive telemetry (`RTT`, `ACK_REQ` loss, `burst_bps`), NAT hole punching (`MYCEL_EXT_NAT_PUNCH_*`), on-demand diagnostic speedtest (`MYCEL_CAP_DIAG` + `mycel-ctl speedtest`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases are implemented and verified (14/14 CMocka test suites passing).
+> **Status:** **v0.4.1** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**UDP**, **TCP**, plus **Raw Ethernet `AF_PACKET`** and **Raw IP `SOCK_RAW`** in `libmycel`) with automatic MTU fragmentation/reassembly, S/Kademlia-hardened DHT with passive telemetry, NAT hole punching, on-demand diagnostic speedtest (`MYCEL_CAP_DIAG`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases (14/14 CMocka test suites passing).
+
+> **Documentation:** Full architecture guides, multi-hop lab walkthroughs, CLI/SDK reference, and protocol glossary are available in the **[Mycel GitHub Wiki](../../wiki)**.
+
+---
 
 ## Architecture
 

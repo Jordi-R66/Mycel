@@ -13,7 +13,7 @@ extern "C" {
 
 #define MYCEL_API_VERSION_MAJOR 0       ///< Public C ABI major version.
 #define MYCEL_API_VERSION_MINOR 4       ///< Public C ABI minor version.
-#define MYCEL_API_VERSION_PATCH 0       ///< Public C ABI patch version.
+#define MYCEL_API_VERSION_PATCH 1       ///< Public C ABI patch version.
 #define MYCEL_PUBLIC_PEER_ID_SIZE 32    ///< Size in bytes of a public SHA3-256 PeerID.
 #define MYCEL_MAX_ENDPOINT_LEN 128      ///< Maximum length in bytes of a formatted endpoint string (including NUL).
 

@@ -387,29 +387,37 @@ static MycelSessionPtr mycelNodeSelectNextHop(
 
 			if (has_candidates) {
 				uint32_t best_cost = (uint32_t)MYCEL_DHT_COST_UNREACHABLE;
+				uint32_t best_fallback_cost = (uint32_t)MYCEL_DHT_COST_UNREACHABLE;
+				MycelSessionPtr fallback = nullptr;
+				const bool allow_origin_fallback = (exclude_peer_id == nullptr);
 
 				for (size_t i = 0U; i < cand_count; i++) {
 					const MycelDhtEntry* cand = &candidates[i];
 					MycelPeerId cand_dist = {};
 
 					if (mycelDhtXorDistance(&cand->peer_id, dest_id, &cand_dist) == MYCEL_DHT_OK) {
-						const bool makes_progress = mycelDhtCompareDistance(&cand_dist, &local_dist) < 0;
+						MycelSessionPtr sess = mycelSessionFindByPeerId(&node->sessions, &cand->peer_id);
+						const bool can_relay = (sess != nullptr) &&
+							(sess->state == MYCEL_SESSION_ESTABLISHED) &&
+							((sess->negotiated_caps & (uint32_t)MYCEL_CAP_RELAY) != 0U);
 
-						if (makes_progress) {
-							MycelSessionPtr sess = mycelSessionFindByPeerId(&node->sessions, &cand->peer_id);
-							const bool can_relay = (sess != nullptr) &&
-								(sess->state == MYCEL_SESSION_ESTABLISHED) &&
-								((sess->negotiated_caps & (uint32_t)MYCEL_CAP_RELAY) != 0U);
+						if (can_relay) {
+							const uint32_t cost = mycelDhtComputeLinkCost(cand, now_ms);
+							const bool makes_progress = mycelDhtCompareDistance(&cand_dist, &local_dist) < 0;
 
-							if (can_relay) {
-								const uint32_t cost = mycelDhtComputeLinkCost(cand, now_ms);
-								if (cost < best_cost) {
-									best_cost = cost;
-									selected = sess;
-								}
+							if (makes_progress && (cost < best_cost)) {
+								best_cost = cost;
+								selected = sess;
+							} else if (allow_origin_fallback && (cost < best_fallback_cost)) {
+								best_fallback_cost = cost;
+								fallback = sess;
 							}
 						}
 					}
+				}
+
+				if (selected == nullptr) {
+					selected = fallback;
 				}
 			}
 		}

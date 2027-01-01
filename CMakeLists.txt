@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(mycel
-	VERSION 0.4.0
+	VERSION 0.4.1
 	DESCRIPTION "Transport-agnostic post-quantum P2P mesh networking stack"
 	LANGUAGES C
 )

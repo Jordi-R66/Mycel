@@ -2,13 +2,13 @@
 
 **Mycel** is a low-level, transport-agnostic peer-to-peer mesh networking stack written in C23 for Linux. It decouples cryptographic node identity and routing from underlying network interfaces, allowing peers to exchange authenticated, post-quantum encrypted frames seamlessly across multiple transports.
 
-> **Status:** **v0.4.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**Raw Ethernet `AF_PACKET`**, **Raw IP `SOCK_RAW`**, **UDP**, **TCP**) with automatic MTU fragmentation/reassembly, Kademlia DHT with passive telemetry (`RTT`, `ACK_REQ` loss, `burst_bps`), on-demand diagnostic speedtest (`MYCEL_CAP_DIAG` + `mycel-ctl speedtest`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases are implemented and verified (13/13 CMocka test suites passing).
+> **Status:** **v0.4.0** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**Raw Ethernet `AF_PACKET`**, **Raw IP `SOCK_RAW`**, **UDP**, **TCP**) with automatic MTU fragmentation/reassembly, S/Kademlia-hardened DHT (identity PoW, disjoint lookup paths) with passive telemetry (`RTT`, `ACK_REQ` loss, `burst_bps`), NAT hole punching (`MYCEL_EXT_NAT_PUNCH_*`), on-demand diagnostic speedtest (`MYCEL_CAP_DIAG` + `mycel-ctl speedtest`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases are implemented and verified (14/14 CMocka test suites passing).
 
 ## Architecture
 
 The repository is structured as a single C monorepo producing four distinct targets:
 
-* **`libmycel`**: The core protocol engine. Implements the binary wire format, frame codecs, post-quantum cryptographic handshakes and sessions (hop-by-hop + E2E), decoupled identity delegation/rotation, virtual group nodes, on-demand diagnostic speedtest, Kademlia DHT routing with passive link metrics, transport-level fragmentation, and multi-interface L2/L3/L4 transport drivers.
+* **`libmycel`**: The core protocol engine. Implements the binary wire format, frame codecs, post-quantum cryptographic handshakes and sessions (hop-by-hop + E2E), decoupled identity delegation/rotation, virtual group nodes, on-demand diagnostic speedtest, S/Kademlia DHT routing with passive link metrics, NAT hole-punching coordination, transport-level fragmentation, and multi-interface L2/L3/L4 transport drivers.
 * **`myceld`**: A lightweight background daemon built on `libmycel`. It multiplexes network sockets, a virtual Linux TAP device (`mycel0`, ...), timers, signals (`SIGHUP` hot reload), and a local Unix domain socket IPC server inside a single `epoll` reactor, handles application port binding/demultiplexing and async speedtest sessions, and drops privileges/capabilities (`libcap-ng`) after opening interfaces.
 * **`libmycel-client`**: A C shared library SDK (API v0.4.0) allowing external applications (C, Java via JNI/FFM, Python, etc.) to talk to a local `myceld` instance over Unix IPC without managing raw sockets or routing state.
 * **`mycel-ctl`**: A command-line utility built on `libmycel-client` to discover local instances, inspect node status, list peers, send messages to specific application ports, bind/listen for incoming traffic, and run on-demand diagnostic speedtests.
@@ -37,8 +37,10 @@ The repository is structured as a single C monorepo producing four distinct targ
   * `MYCEL_FRAME_EXTENDED` (`0x0F`) sub-opcodes (`DIAG_SPEEDTEST_REQ`, `DIAG_SPEEDTEST_DATA`, `DIAG_SPEEDTEST_RESULT`) strictly gated behind negotiated `MYCEL_CAP_DIAG`.
   * Default-deny responder policy hot-reloadable via `SIGHUP`, optional peer allowlist, immediate allocation-free rejection, and anti-abuse guards (hard byte/duration caps, single concurrent session, per-peer cooldown).
   * Full IPC (`SPEEDTEST_REQ`/`SPEEDTEST_RESP`), `libmycel-client` (`mycelClientSpeedtest()`), and CLI (`mycel-ctl speedtest <peer_hex>`) integration.
-* **Kademlia DHT, Multi-Hop Relaying & Passive Telemetry:**
+* **S/Kademlia DHT, NAT Traversal, Multi-Hop Relaying & Passive Telemetry:**
   * 256-bucket Kademlia routing table with LRU eclipse-resistant replacement and anti-poisoning `FIND_NODE` / `FIND_NODE_RESP` handling.
+  * **S/Kademlia Hardening (`src/core/dht.{h,c}`):** SHA3-256 identity Proof-of-Work (`mycelDhtSolveIdentityPow` / `mycelDhtVerifyIdentityPow`) against Sybil attacks and up to 4 non-overlapping disjoint lookup paths (`MycelDhtDisjointLookup`) against Eclipse attacks.
+  * **NAT Hole Punching (`src/core/nat.{h,c}`):** Relay-coordinated UDP hole punching over `MYCEL_FRAME_EXTENDED` (`MYCEL_EXT_NAT_PUNCH_REQ`, `MYCEL_EXT_NAT_PUNCH_NOTIFY`, `MYCEL_EXT_NAT_PUNCH_PROBE`) with synchronized probe bursts and bounded session expiration.
   * Passive link telemetry: EWMA RTT via `PING`/`PONG` and `MYCEL_FLAG_ACK_REQ`/`ACK`, packet loss tracking on unacknowledged frames, `WOULD_BLOCK` congestion signaling, and passive burst throughput estimation (`burst_bps`) across back-to-back frames without averaging idle traffic.
   * Loop-free multi-hop `DATA` relaying across heterogeneous transports (e.g., `UDP -> TCP`) using integer link-cost selection.
 * **Virtual Linux TAP Interface & Wireshark Visibility:**
@@ -50,11 +52,6 @@ The repository is structured as a single C monorepo producing four distinct targ
   * Structured key=value configuration (`/etc/mycel/myceld.conf` or XDG user config) with CLI override precedence and `SIGHUP` live reload.
   * Automatic persistent identity storage by default (`-e` for RAM-only ephemeral mode), unified XDG/system IPC socket resolution, and `mycel-ctl instances` discovery.
   * `systemd` service unit (`packaging/myceld.service`) running unprivileged with `AmbientCapabilities=CAP_NET_ADMIN`, Debian `.deb` packaging via CPack (`postinst`/`prerm`), and GitHub Actions CI pipeline publishing `.deb` + `SHA256SUMS.txt` on tagged releases.
-
-## Planned Features (Roadmap)
-
-* **Advanced Routing & Security:**
-  * S/Kademlia hardening (identity proof-of-work and disjoint lookup paths) and NAT traversal / hole punching.
 
 ## Build Requirements
 

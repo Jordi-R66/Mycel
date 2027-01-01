@@ -65,4 +65,4 @@
 - [x] Implement `src/transport/eth_l2.c` (`MYCEL_TRANSPORT_ETHERNET_L2` via `AF_PACKET`).
 - [x] Implement `src/transport/raw_ip.c` (`MYCEL_TRANSPORT_RAW_IP_L3` via `SOCK_RAW`).
 - [x] Implement transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry PQ handshake frames (~6.5 KB) over 1500-byte L2/L3 MTUs.
-- [ ] Add S/Kademlia hardening (identity PoW, disjoint lookup paths) and NAT hole punching.
+- [x] Add S/Kademlia hardening (identity PoW, disjoint lookup paths) and NAT hole punching.

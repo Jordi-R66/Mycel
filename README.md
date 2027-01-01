@@ -32,7 +32,7 @@ Starting in `v0.5`, Mycel deprecates its legacy `mycel0` IPv6 ULA (`fd00::/8`) t
 
 * **User-Space Exit Nodes & Transparent OS Interception (`v0.8`):** Authorized exit nodes (`MYCEL_CAP_EGRESS`) discovered via signed DHT/gossip descriptors proxy E2E `PeerId` streams and datagrams to standard outbound OS sockets while enforcing default-deny private/bogon CIDR blocking with granular per-`PeerId` and per-`GroupId` exceptions. On client hosts, optional eBPF cgroup hooks (per-app) and a user-space TCP/IP `TUN` terminator (per-CIDR or full-tunnel with LAN exclusion, mandatory DNS capture, fail-closed kill-switch, and flow-to-egress pinning) allow unmodified applications to route traffic over Mycel without kernel NAT or mid-flow connection drops.
 
-* **Bidirectional `.mycel` Naming (`v0.8`):** A 3-tier cryptographic naming layer (self-certifying `<base32_peer_id>.mycel` names, local petnames, `ML-DSA-65`-signed DHT zone records for `PeerId`/`GroupId`, and opt-in forward-confirmed reverse lookups) integrated with `libnss_mycel` and Split-DNS so standard OS tools resolve `.mycel` domains directly to 256-bit `PeerId` sessions.
+* **Bidirectional `.mycel.alt` Naming (`v0.8`, RFC 9476):** A 3-tier cryptographic naming layer under the special-use `.alt` non-DNS TLD (self-certifying `<base32_peer_id>.mycel.alt` names, local petnames, `ML-DSA-65`-signed DHT zone records for `PeerId`/`GroupId`, and opt-in forward-confirmed reverse lookups) integrated with `libnss_mycel` and Split-DNS so standard OS tools resolve `.mycel.alt` domains directly to 256-bit `PeerId` sessions without IPv6 truncation or ICANN gTLD namespace collisions.
 
 ## Key Capabilities (v0.4.1)
 
@@ -62,67 +62,60 @@ Targeting **Debian 13 (Trixie)** or newer Linux distributions with `epoll` suppo
 
 * `libcmocka-dev` (optional, for running the unit test suite)
 
-```
+```bash
 sudo apt install build-essential cmake pkg-config libssl-dev libcap-ng-dev libcmocka-dev
-
 ```
 
 ## Building, Testing & Packaging
 
-```
+```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
-
 ```
 
 Build, test, and generate a Debian `.deb` package under `build/`:
 
-```
+```bash
 ./scripts/build-deb.sh                # Build, test, and package
 ./scripts/build-deb.sh --clean        # Clean rebuild + package
 ./scripts/build-deb.sh --install      # Build, package, reinstall .deb, and restart myceld
-
 ```
 
 Install the `.deb`, enable the `systemd` service, and grant local IPC access to your user:
 
-```
+```bash
 sudo apt install ./build/mycel-*.deb
 sudo usermod -aG mycel "$USER"
 newgrp mycel
 sudo systemctl enable --now myceld
-
 ```
 
 ## Quickstart (Local 2-Node Mesh)
 
 1. **Start Node A:**
 
-   ```
+   ```bash
    /usr/sbin/myceld -s /tmp/mycel-a.sock -k /tmp/node-a.key -l udp://127.0.0.1:7777
-   
    ```
 
    *(Use `./build/myceld` when running from source. Pass `-N` to disable `mycel0` if `CAP_NET_ADMIN` is not set.)*
 
 2. **Start Node B (bootstrapping to Node A):**
 
-   ```
+   ```bash
    /usr/sbin/myceld -s /tmp/mycel-b.sock -k /tmp/node-b.key -l udp://127.0.0.1:7778 -p udp://127.0.0.1:7777
-   
    ```
 
 3. **Inspect & exchange E2E-encrypted messages on application port `4200`:**
 
-   ```
+   ```bash
    mycel-ctl instances
    mycel-ctl -s /tmp/mycel-a.sock status
    mycel-ctl -s /tmp/mycel-a.sock peers
    mycel-ctl -s /tmp/mycel-b.sock listen 4200
    # In another terminal (using Node B's 64-char hex Peer ID):
    mycel-ctl -s /tmp/mycel-a.sock send <NODE_B_PEER_ID> 4200 "hello post-quantum mesh"
-   
    ```
 
 For 3-node heterogeneous multi-hop labs (`UDP <-> TCP`), `mycel0` IPv6 tunneling, Wireshark setup, and `mycel-ctl speedtest`, see the [**Wiki**](https://github.com/Jordi-R66/Mycel/wiki/).

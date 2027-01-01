@@ -60,7 +60,7 @@
 
 ---
 
-## v0.8 - User-Space Exit Nodes, OS Traffic Interception & `.mycel` Naming
+## v0.8 - User-Space Exit Nodes, OS Traffic Interception & `.mycel.alt` Naming
 
 ### User-Space Exit Nodes (Application-Layer Internet Egress)
 - [ ] **Application-layer egress proxy (`MYCEL_CAP_EGRESS`):** Allow designated nodes to expose explicit `dst_port` egress policies that translate incoming E2E `PeerId` streams and datagrams (carrying target IPv4/IPv6 + port metadata) into standard outbound OS TCP/UDP sockets, avoiding kernel NAT (`MASQUERADE`), asymmetric routing rules, or root privileges on the exit host.
@@ -76,12 +76,12 @@
   - [ ] **Flow-to-Egress Pinning:** Pin active TCP streams and stateful UDP sessions (with inactivity timeout) to their initial `egress_peer_id` so `AUTO` score updates never break mid-flight connections, while issuing clean `TCP RST` signals on hard egress failure.
   - [ ] **Mandatory DNS capture:** Intercept host DNS queries (`UDP/TCP 53`, DoT/DoH) to prevent clearnet DNS leaks and ensure accurate CIDR-based egress routing.
 
-### Bidirectional `.mycel` Naming System (`Domain <-> PeerId`)
-- [ ] **3-tier cryptographic name resolution:** Provide human-readable bidirectional resolution between `.mycel` domain names and 256-bit `PeerId`s / `GroupId`s without central authorities or name-squatting vulnerabilities:
-  - [ ] **Self-certifying names & local petnames (`hosts.mycel`):** Zero-lookup resolution for `<base32_peer_id>.mycel` and locally trusted petname mappings.
-  - [ ] **Signed DHT zone records (`MycelNameRecord`):** Delegate zones anchored to root `ML-DSA-65` public keys (`<zone_id>.mycel` or configured trust anchors) publishing signed, rollback-protected `NODE` (`PeerId`/`GroupId`) and `SRV` (`PeerId`, `dst_port`, transport mode) records under `SHA3-256("mycel:dns:" + fqdn)`.
+### Bidirectional `.mycel.alt` Naming System (`Domain <-> PeerId`, RFC 9476)
+- [ ] **3-tier cryptographic name resolution:** Provide human-readable bidirectional resolution between canonical `.mycel.alt` domain names (RFC 9476 special-use non-DNS context preventing ICANN gTLD namespace collisions) and 256-bit `PeerId`s / `GroupId`s without central authorities or name-squatting vulnerabilities:
+  - [ ] **Self-certifying names & local petnames (`hosts.mycel`):** Zero-lookup resolution for `<base32_peer_id>.mycel.alt` and locally trusted petname mappings (with optional local-only `.mycel` shorthand alias via NSS).
+  - [ ] **Signed DHT zone records (`MycelNameRecord`):** Delegate zones anchored to root `ML-DSA-65` public keys (`<zone_id>.mycel.alt` or configured trust anchors) publishing signed, rollback-protected `NODE` (`PeerId`/`GroupId`) and `SRV` (`PeerId`, `dst_port`, transport mode) records under `SHA3-256("mycel:dns:" + fqdn)`.
   - [ ] **Privacy-preserving reverse lookup (`PeerId -> Domain`):** Opt-in signed reverse records verified via **Forward-Confirmed Reverse Lookup** (or queried inside E2E sessions by ACL-authorized peers) to prevent passive relay deanonymization.
-- [ ] **OS Name Service integration (`libnss_mycel` & Split-DNS):** Provide a glibc NSS module (`libnss_mycel.so.2`) and local `.mycel` Split-DNS responder integrated with `myceld` so standard tools (`ssh`, `curl`, browsers) resolve `.mycel` names directly into E2E `PeerId` sessions without IPv6 address truncation.
+- [ ] **OS Name Service integration (`libnss_mycel` & Split-DNS):** Provide a glibc NSS module (`libnss_mycel.so.2`) and local `.mycel.alt` Split-DNS responder integrated with `myceld` so standard tools (`ssh`, `curl`, browsers) resolve `.mycel.alt` names directly into E2E `PeerId` sessions without IPv6 address truncation or public DNS leakage.
 
 ---
 

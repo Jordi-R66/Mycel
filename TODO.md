@@ -1,68 +1,50 @@
 # Mycel Roadmap & TODO
 
-## v0.2 - Ergonomics, Persistence & Outbound Mode
+> Completed milestones (`v0.2.0` – `v0.4.1`) have been archived in the git history and release notes. This roadmap tracks upcoming networking, routing, diagnostics, and cryptographic features.
 
-- [x] **Default identity persistence:** Load/create identity automatically from `$XDG_STATE_HOME/mycel/identity.key` (or `/var/lib/mycel/identity.key` when running as root); add `-e` to opt into RAM-only ephemeral keys.
-- [x] **Unified IPC socket resolution:** Align `myceld`, `libmycel-client`, and `mycel-ctl` on a deterministic fallback order: `-s <path>` -> `MYCEL_SOCKET` -> `$XDG_RUNTIME_DIR/mycel/myceld.sock` -> `/run/mycel/myceld.sock`.
-- [x] **Outbound-only / ephemeral port mode:** Allow starting `myceld -o` without declaring fixed listening ports (UDP bound to ephemeral port `:0`).
-- [x] **Instance discovery:** Add `mycel-ctl instances` to list active/stale sockets under `$XDG_RUNTIME_DIR/mycel/` and `/run/mycel/`.
+---
 
-## v0.2 - End-to-End (E2E) Encryption over Multi-Hop Relays
+## v0.5 - Routing Robustness, Native Mesh Diagnostics & Traffic Control
 
-- [x] **Logical E2E PQ sessions:** Establish end-to-end ML-KEM-768 + ML-DSA-65 sessions between source and destination peers tunneled through multi-hop relayed frames.
-- [x] **Relay blindness:** Encrypt application payloads (including `src_port`/`dst_port`) end-to-end with ChaCha20-Poly1305 before hop-by-hop encapsulation so intermediate relays only read the routing block (`src_peer_id`, `dest_peer_id`, `ttl`) and cannot inspect transiting data.
-- [x] **E2E session lifecycle:** Support pending E2E handshake buffering (`pending_e2e`), reverse-path handshake fallback, and timeout eviction in `mycelNodeTick()`.
+### Routing & Virtual TAP (`mycel0`) Fixes
+- [ ] **Origin-fallback & reverse-path learning (`src/core/node.c`):** Integrate the `mycelNodeSelectNextHop()` origin fallback for asymmetric XOR topologies (leaf/star/tree) and add a reverse-path relay cache on E2E sessions so multi-hop replies always find a valid return path.
+- [ ] **Multi-hop IPv6 ULA resolution (`src/daemon/loop.c`):** Extend `mycelDaemonResolvePeerByIpv6()` to search `node->dht` (not only already-established sessions) and trigger `FIND_NODE` lookups on unknown `fd00::/8` prefixes so `ping -6` works without a prior `mycel-ctl send`.
+- [ ] **Expose L2 & L3 transports in `myceld`:** Support `eth-l2://` and `raw-ip://` endpoints in `myceld` CLI flags (`-l` / `-p`) and `/etc/mycel/myceld.conf` (with automatic `CAP_NET_RAW` drop via `libcap-ng`).
 
-## v0.2 - Application Port Multiplexing & Listening Mode
+### Native Mesh Diagnostics (ICMP-Equivalent) & Route Inspection
+- [ ] **Native `ping` (`mycel-ctl ping <peer_id>`):** Implement a native Mycel echo request/reply diagnostic working both hop-by-hop and end-to-end (multi-hop) with RTT (`min`/`avg`/`max`) and packet loss reporting.
+- [ ] **Native `traceroute` / `tracert` (`mycel-ctl traceroute <peer_id>`):** Implement TTL-incrementing path discovery returning intermediate relay `PeerId`s (or hop-exceeded responses) and per-hop RTT across heterogeneous transports.
+- [ ] **Configurable stealth / anonymity policy:** Add `myceld.conf` options (hot-reloadable via `SIGHUP`) to refuse or silently ignore incoming `ping` and/or `traceroute` probes (analogous to ICMP drop policies) so privacy-sensitive nodes can hide their presence or relay identity.
+- [ ] **Routing table inspection (`mycel-ctl routes`):** Add an IPC opcode and CLI command to display the local S/Kademlia DHT routing table, bucket distribution, computed `link_cost`, and active next-hop relays.
 
-- [x] **Extended application ports:** Define an 8-byte application sub-header inside E2E-encrypted `MYCEL_FRAME_DATA` carrying `uint32_t` `src_port` and `dst_port`.
-- [x] **IPC `LISTENING` mode:** Add `BIND_REQ` / `UNBIND_REQ` IPC opcodes in `src/common/ipc.{h,c}`, `src/daemon/loop.c`, and `libmycel-client` so incoming frames are routed exclusively to clients bound to the matching `dst_port` instead of broadcast to all IPC clients.
-- [x] **CLI support:** Update `mycel-ctl send <peer_hex> <dst_port> <msg> [src_port]` and `mycel-ctl listen <port> [timeout_ms]`.
+### E2E Multi-Hop Speedtest & Hierarchical Bandwidth Control
+- [ ] **E2E multi-hop speedtest:** Tunnel diagnostic speedtest frames inside E2E `MYCEL_FRAME_DATA` sessions so end-to-end benchmarking works across multi-hop relays without breaking **relay blindness**.
+- [ ] **Hierarchical Token Bucket rate-limiting:**
+  - [ ] Per-interface bandwidth caps (`tx_bps` / `rx_bps`) in `myceld.conf` tailored to each physical/logical link.
+  - [ ] Global relay transit budget (`relay_max_bps`) and per-session relay quotas to ensure local node traffic is never starved by transit traffic or E2E speedtests.
+- [ ] **2-tier QoS queue:** Prioritize control frames (`PING`/`PONG`, `ACK`, handshakes, `FIND_NODE`) ahead of relayed `DATA` frames to prevent session timeouts under heavy load.
 
-## v0.2 - Virtual Linux Network Interface (TAP)
+### Daemon & CLI Completeness
+- [ ] **Wire existing `libmycel` features into `myceld` / `mycel-ctl`:** Expose operational key rotation (`mycel-ctl rotate-key`), virtual group management (`mycel-ctl group ...`), and NAT hole-punching status/triggers over IPC.
+- [ ] **Persistent peer cache (`peers.dat`):** Persist known DHT contacts to disk and reload them automatically on `myceld` startup.
+- [ ] **Zero-Config LAN discovery:** Add optional UDP multicast / Ethernet L2 (`0x88B5`) broadcast discovery to auto-bootstrap peers on a local network without manual `-p` flags.
 
-- [x] **TAP driver (`src/daemon/tun.{h,c}`):** Automatically create one virtual `IFF_TAP | IFF_NO_PI` interface per daemon (`mycel0`, `mycel1`, ...) with `IFF_NOARP`, integrated into the `epoll` reactor (with graceful fallback if `CAP_NET_ADMIN` is absent, `-n <name>` override, and `-N` to disable).
-- [x] **IPv6 ULA addressing & Wireshark visibility:** Map 256-bit `PeerId` deterministically to an IPv6 ULA (`fd00::/8`) and MAC address; carry local IPv6 (`0x86DD`) over E2E port `1` and mirror local native Mycel frames with EtherType `0x88B5` while keeping relayed transit traffic off the virtual interface.
-- [x] **Fine-grained capability dropping:** Use `libcap-ng` in `src/daemon/privs.c` to drop `CAP_NET_ADMIN` cleanly after interface creation.
+---
 
-## v0.3 - Configuration, Packaging, Service Lifecycle & Privilege Ergonomics
+## v0.6+ - Multi-Path Resilience, Hardware Key Security & Advanced Cryptography
 
-- [x] **GitHub CI pipeline:** Add a GitHub Actions workflow to build in Release mode, run `ctest`, check compiler warnings, and export `.deb` release artifacts.
-- [x] **Debian `.deb` packaging:** Add packaging metadata (`debian/` or CPack DEB) for `myceld`, `mycel-ctl`, shared libraries, headers, and `postinst`/`prerm` hooks.
-- [x] **Configuration file support:** Add a config file parser (e.g., `/etc/mycel/myceld.conf` and user config overridden by CLI flags) plus `SIGHUP` hot reload in `myceld`.
-- [x] **Service lifecycle integration:** Ship a `systemd` unit (and optional `service` wrapper) supporting `enable`, `start`, `stop`, `restart`, `reload`, and `status`.
-- [x] **Non-root TUN/TAP ergonomics (OpenVPN-like):** Support ambient capabilities (`AmbientCapabilities=CAP_NET_ADMIN`), `postinst` `setcap` / group policies, and an optional privileged fd-passing broker so users do not need full root sessions.
+### Cryptographic & Key Management Hardening
+- [ ] **Hardware-backed & encrypted key storage:** Seal `identity.key` using **TPM 2.0** when available, with an **Argon2id + AEAD** passphrase/keyfile fallback instead of plaintext `0600` key storage.
+- [ ] **Multi-Device Identity Binding (`Device Group ID`):** Implement a 1-to-N hierarchy where a master ML-DSA-65 root key signs secondary device `PeerId`s (`Cert_device`), supporting targeted per-device revocation, `DEVICE_BIND_ANNOUNCE` propagation, and redundant multi-device routing with automatic failover.
+- [ ] **Group Cryptographic Governance:** Add threshold **Multisig (ML-DSA-65)** for group administration without a single point of failure, generic `CHALLENGE_AUTH`/`CHALLENGE_RESP` frames, and distributed group re-keying (PQ TGDH / TreeKEM) with configurable *Backward Secrecy*.
 
-## v0.3 - Identity Key Rotation & Virtual Group Nodes
+### Multi-Path, Hybrid NAT Traversal & Extreme Resilience
+- [ ] **Multi-Path & Seamless Failover:** Decouple `MycelSession` from a single `remote_endpoint` so a node can maintain multiple concurrent transports (e.g., `eth-l2` + `udp` + `tcp`) to the same `PeerId` and fail over seamlessly without breaking anti-replay state.
+- [ ] **Full Hybrid ICE-like NAT Traversal:** Extend `src/core/nat.c` with STUN-like reflexive address discovery via bootstrap nodes, **TCP Simultaneous Open**, and an automated state machine switching between direct, hole-punched, and relayed (TURN-like) paths.
+- [ ] **Split-Brain Detection & Forced Bridging:** Detect DHT partitions via heartbeat/topology anomalies and trigger aggressive cross-partition reconnection (`BRIDGE_SYNC`) using persisted border endpoints.
+- [ ] **Gossip Routing & Opportunistic Store-and-Forward:** Add probabilistic epidemic routing as a fallback under severe censorship/churn, plus bounded store-and-forward queuing for intermittently connected nodes.
+- [ ] **Dynamic Anti-Flood PoW:** Require a lightweight adaptive Proof-of-Work header on incoming relay traffic only when a node approaches CPU/bandwidth saturation.
 
-- [x] **Key rotation without `PeerId` impact:** Abstract `PeerId` from operational ML-DSA-65 / ML-KEM-768 keys via signed delegation/rotation attestations, anti-rollback sequence numbers, and grace windows.
-- [x] **Virtual group nodes (`GroupId`):** Add group-level identities decoupled from group encryption keys and epochs, preserving 1-to-1 `MycelSession` anti-replay spaces.
-- [x] **Configurable group architectures:** Support selectable group topologies per group (sender keys, encrypted group keys, and E2E fan-out with relay or coordinator nodes).
-- [x] **Group key rotation & sender masking:** Rotate group keys across epochs without changing `GroupId`, and support explicit sender masking policies (group/exit attribution rather than raw `src_peer_id` spoofing in `node.c`).
-
-## v0.3 - Wireshark Dissector, Routing & Passive Telemetry
-
-- [x] **Wireshark Lua dissector:** Write a Lua dissector registered on EtherType `0x88B5` to inspect Mycel `src_port`, `dst_port`, and application payloads in Wireshark.
-- [x] Feed RTT samples from `MYCEL_FRAME_PING` / `MYCEL_FRAME_PONG` exchanges into `mycelDhtRecordLinkSample()`.
-- [x] Record congestion signals when `mycelTransportSend()` returns `MYCEL_TRANSPORT_ERR_WOULD_BLOCK`.
-- [x] Select relay next-hop in `node.c` using `mycelDhtComputeLinkCost()` among the closest Kademlia candidates.
-- [x] Track unacknowledged `MYCEL_FLAG_ACK_REQ` frames to feed packet loss samples into `mycelDhtRecordLinkSample()`.
-- [x] Estimate passive burst throughput (`burst_bps`) across back-to-back full-size frames (never averaging idle traffic).
-
-## v0.4 - On-Demand Diagnostic Speedtest
-
-- [x] Define `MYCEL_FRAME_EXTENDED` (`0x0F`) sub-opcodes:
-  - [x] `DIAG_SPEEDTEST_REQ` (requested duration, direction, max bytes).
-  - [x] `DIAG_SPEEDTEST_DATA` (sequenced test payload).
-  - [x] `DIAG_SPEEDTEST_RESULT` (measured RX/TX throughput, loss, jitter, RTT min/avg/max).
-- [x] Gate execution strictly behind negotiated `MYCEL_CAP_DIAG` (configurable, disabled by default on constrained nodes).
-- [x] Add configurable refusal policy: allow disabling/refusing incoming speedtest requests (and optional peer allowlists), rejecting `DIAG_SPEEDTEST_REQ` immediately without allocating diagnostic state, returning a policy-denial status, and supporting hot toggle via `SIGHUP`.
-- [x] Enforce responder anti-abuse guards: hard cap on bytes per test, max duration (e.g., 5s), single concurrent diagnostic session, and per-peer cooldown.
-- [x] Expose IPC opcodes and `mycel-ctl speedtest <peer_id>` command in `libmycel-client` and `src/ctl/main.c`.
-
-## v0.4 - Additional Transports & Fragmentation
-
-- [x] Implement `src/transport/eth_l2.c` (`MYCEL_TRANSPORT_ETHERNET_L2` via `AF_PACKET`).
-- [x] Implement `src/transport/raw_ip.c` (`MYCEL_TRANSPORT_RAW_IP_L3` via `SOCK_RAW`).
-- [x] Implement transport-level segmentation and `MYCEL_FLAG_FRAGMENT` reassembly to carry PQ handshake frames (~6.5 KB) over 1500-byte L2/L3 MTUs.
-- [x] Add S/Kademlia hardening (identity PoW, disjoint lookup paths) and NAT hole punching.
+### Non-IP Agility & Decentralized Bootstrap
+- [ ] **Pluggable Non-IP Transport Adapter (`pipe://` / `serial://`):** Provide a generic bidirectional framing interface to bridge external transports (LoRa, serial radio, satellite links) into `libmycel` without modifying core protocol code.
+- [ ] **Community DNS Seeds:** Support querying multiple independent DNS seed domains for decentralized initial bootstrap.

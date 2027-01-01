@@ -9,7 +9,11 @@
 ### Native Mesh Routing & IPv6 ULA Tunnel Deprecation
 - [ ] **Origin-fallback & reverse-path learning (`src/core/node.c`):** Integrate the `mycelNodeSelectNextHop()` origin fallback for asymmetric XOR topologies (leaf/star/tree) and add a reverse-path relay cache on E2E sessions so multi-hop replies always find a valid return path.
 - [ ] **Deprecate IPv6 ULA tunneling (`mycel0` mirror-only mode):** Freeze `MYCEL_PORT_TUN_IPV6`, disable kernel IPv6 on `mycel0` (`net.ipv6.conf.mycel0.disable_ipv6=1`), and switch the TAP loop to write-only `0x88B5` frame mirroring for Wireshark diagnostics until rootless IPC PCAP capture lands in `v0.6`.
-- [ ] **Expose L2 & L3 underlay transports in `myceld`:** Support `eth-l2://` and `raw-ip://` underlay endpoints in `myceld` CLI flags (`-l` / `-p`) and `/etc/mycel/myceld.conf` (with automatic `CAP_NET_RAW` drop via `libcap-ng`).
+- [ ] **Standardized L2/L3/L4 URI scheme & `myceld` raw transport wiring:** Wire existing `AF_PACKET` and `SOCK_RAW` drivers from `libmycel` into the endpoint parser, `myceld` CLI flags (`-l` / `-p`), and `/etc/mycel/myceld.conf` (with automatic `CAP_NET_RAW` drop via `libcap-ng`) using canonical schemes:
+  - `eth://` for Raw Ethernet L2 (`AF_PACKET`)
+  - `ip://`, `ip4://`, `ip6://` for Raw IP L3 (`SOCK_RAW`)
+  - `udp://`, `udp4://`, `udp6://` and `tcp://`, `tcp4://`, `tcp6://` for L4 transports (un-suffixed schemes attempt dual-stack IPv4+IPv6; `4`/`6` suffixes enforce strict address-family binding)
+- [ ] **Interface-bound listeners (`SO_BINDTODEVICE`) & explicit IP family selection:** Support binding listeners directly to network interfaces by name with explicit address-family selection (`IPv4`, `IPv6`, or dual-stack, e.g., `udp4://@wlp2s0:7777`, `udp6://@wlp2s0:7777`, `udp://@wlp2s0:7777`, `tcp4://@eth0:7777`, `tcp6://@eth0:7777`, `ip4://@eth0`, `ip6://@eth0`, `eth://@eth0`) so roaming nodes survive DHCP IP changes while isolating untrusted interfaces and avoiding unwanted dual-stack exposure.
 
 ### Native Mesh Diagnostics (ICMP-Equivalent) & Route Inspection
 - [ ] **Native `ping` (`mycel-ctl ping <peer_id>`):** Implement a native Mycel echo request/reply diagnostic working both hop-by-hop and end-to-end (multi-hop) over 256-bit `PeerId`s with RTT (`min`/`avg`/`max`) and packet loss reporting.
@@ -24,14 +28,19 @@
   - [ ] Global relay transit budget (`relay_max_bps`) and per-session relay quotas to ensure local node traffic is never starved by transit traffic or E2E speedtests.
 - [ ] **2-tier QoS queue:** Prioritize control frames (`PING`/`PONG`, `ACK`, handshakes, `FIND_NODE`) ahead of relayed `DATA` frames to prevent session timeouts under heavy load.
 
-### Daemon & CLI Completeness
+### Daemon Runtime Control, Multi-Instance & CLI Completeness
+- [ ] **Dynamic runtime peer & listener management (`mycel-ctl`):**
+  - [ ] Add IPC opcodes and CLI commands (`mycel-ctl connect <endpoint>`, `mycel-ctl disconnect <peer_id|endpoint>`) to establish or tear down peer connections at runtime without restarting `myceld`.
+  - [ ] Support hot-reloading `listen` endpoints on `SIGHUP` and via `mycel-ctl listen-add <endpoint>` / `mycel-ctl listen-del <endpoint>` (retaining `CAP_NET_RAW` in the `permitted` set when `SO_BINDTODEVICE` or `ip://`/`eth://` is used) without dropping active sessions.
+  - [ ] Support `--config / -c <path>` CLI override on `myceld` and persistent startup config mutation directly from the CLI (`mycel-ctl config set <key> <val>`, `mycel-ctl config add <key> <val>`, `mycel-ctl config del <key> <val>`, plus `--save` flags on `connect`, `disconnect`, `listen-add`, and `listen-del`).
+- [ ] **Multi-instance `mycel-ctl` reliability:** Fix instance discovery and socket selection when multiple `myceld` daemons run concurrently on the same host (prune stale `.sock` files safely, support `MYCEL_SOCK` environment variable, enforce deterministic auto-selection or clear multi-instance error reporting when `-s` is omitted).
 - [ ] **Wire existing `libmycel` features into `myceld` / `mycel-ctl`:** Expose operational key rotation (`mycel-ctl rotate-key`), virtual group management (`mycel-ctl group ...`), and NAT hole-punching status/triggers over IPC.
 - [ ] **Persistent peer cache (`peers.dat`):** Persist known DHT contacts to disk and reload them automatically on `myceld` startup.
 - [ ] **Zero-Config LAN discovery:** Add optional UDP multicast / Ethernet L2 (`0x88B5`) broadcast discovery to auto-bootstrap peers on a local network without manual `-p` flags.
 
 ### Zero-Trust Access Control & Local Hardening
 - [ ] **Per-peer & per-port ACLs (`default-deny`):** Enforce fine-grained authorization rules on `(PeerId / GroupId, dst_port)` for native 32-bit application ports, configurable in `/etc/mycel/myceld.conf` and hot-reloadable via `SIGHUP`, so authenticated peers can only reach explicitly permitted services.
-- [ ] **Local IPC hardening (`SO_PEERCRED`):** Verify client UID, GID, and PID on Unix domain socket connections (`/run/mycel/myceld.sock`) and enforce per-UID/per-process policies restricting which application ports or administrative opcodes (`rotate-key`, `speedtest`, `routes`) a local process is allowed to bind or invoke.
+- [ ] **Local IPC hardening (`SO_PEERCRED`):** Verify client UID, GID, and PID on Unix domain socket connections (`/run/mycel/myceld.sock`) and enforce per-UID/per-process policies restricting which application ports or administrative opcodes (`rotate-key`, `speedtest`, `routes`, `connect`, `disconnect`, `listen-add`, `config`) a local process is allowed to bind or invoke.
 
 ---
 
@@ -77,11 +86,11 @@
   - [ ] **Mandatory DNS capture:** Intercept host DNS queries (`UDP/TCP 53`, DoT/DoH) to prevent clearnet DNS leaks and ensure accurate CIDR-based egress routing.
 
 ### Bidirectional `.mycel.alt` Naming System (`Domain <-> PeerId`, RFC 9476)
-- [ ] **3-tier cryptographic name resolution:** Provide human-readable bidirectional resolution between canonical `.mycel.alt` domain names (RFC 9476 special-use non-DNS context preventing ICANN gTLD namespace collisions) and 256-bit `PeerId`s / `GroupId`s without central authorities or name-squatting vulnerabilities:
-  - [ ] **Self-certifying names & local petnames (`hosts.mycel`):** Zero-lookup resolution for `<base32_peer_id>.mycel.alt` and locally trusted petname mappings (with optional local-only `.mycel` shorthand alias via NSS).
+- [ ] **3-tier cryptographic name resolution:** Provide human-readable bidirectional resolution between `.mycel.alt` domain names (using the IETF special-use `.alt` TLD to prevent ICANN gTLD collisions) and 256-bit `PeerId`s / `GroupId`s without central authorities or name-squatting vulnerabilities:
+  - [ ] **Self-certifying names & local petnames (`hosts.mycel.alt`):** Zero-lookup resolution for `<base32_peer_id>.mycel.alt` and locally trusted petname mappings.
   - [ ] **Signed DHT zone records (`MycelNameRecord`):** Delegate zones anchored to root `ML-DSA-65` public keys (`<zone_id>.mycel.alt` or configured trust anchors) publishing signed, rollback-protected `NODE` (`PeerId`/`GroupId`) and `SRV` (`PeerId`, `dst_port`, transport mode) records under `SHA3-256("mycel:dns:" + fqdn)`.
   - [ ] **Privacy-preserving reverse lookup (`PeerId -> Domain`):** Opt-in signed reverse records verified via **Forward-Confirmed Reverse Lookup** (or queried inside E2E sessions by ACL-authorized peers) to prevent passive relay deanonymization.
-- [ ] **OS Name Service integration (`libnss_mycel` & Split-DNS):** Provide a glibc NSS module (`libnss_mycel.so.2`) and local `.mycel.alt` Split-DNS responder integrated with `myceld` so standard tools (`ssh`, `curl`, browsers) resolve `.mycel.alt` names directly into E2E `PeerId` sessions without IPv6 address truncation or public DNS leakage.
+- [ ] **OS Name Service integration (`libnss_mycel` & Split-DNS):** Provide a glibc NSS module (`libnss_mycel.so.2`, with optional opt-in `.mycel` local shorthand) and local `.mycel.alt` Split-DNS responder integrated with `myceld` so standard tools (`ssh`, `curl`, browsers) resolve `.mycel.alt` names directly into E2E `PeerId` sessions without IPv6 address truncation.
 
 ---
 

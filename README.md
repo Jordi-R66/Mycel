@@ -2,7 +2,7 @@
 
 **Mycel** is a low-level, transport-agnostic peer-to-peer mesh networking stack written in C23 for Linux. It decouples cryptographic node identity and routing from underlying network interfaces, allowing peers to exchange authenticated, post-quantum encrypted frames seamlessly across multiple transports.
 
-> **Status:** **v0.4.1** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**UDP**, **TCP**, plus **Raw Ethernet `AF_PACKET`** and **Raw IP `SOCK_RAW`** in `libmycel`) with automatic MTU fragmentation/reassembly, S/Kademlia-hardened DHT with passive telemetry, NAT hole punching, on-demand diagnostic speedtest (`MYCEL_CAP_DIAG`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, legacy IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases (14/14 CMocka test suites passing).
+> **Status:** **v0.4.1** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**UDP**, **TCP**, plus **Raw Ethernet `AF_PACKET`** and **Raw IP `SOCK_RAW`** drivers in `libmycel`) with automatic MTU fragmentation/reassembly, S/Kademlia-hardened DHT with passive telemetry, NAT hole punching, on-demand diagnostic speedtest (`MYCEL_CAP_DIAG`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, legacy IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases (14/14 CMocka test suites passing).
 
 > **Documentation:** Full architecture guides, multi-hop lab walkthroughs, CLI/SDK reference, and protocol glossary are available in the [**Mycel GitHub Wiki**](https://github.com/Jordi-R66/Mycel/wiki/).
 
@@ -21,6 +21,8 @@ The repository is structured as a single C monorepo producing four distinct targ
 ### IP-Abstracted Transport, Topological Routing, Naming & User-Space Egress (Roadmap)
 
 Starting in `v0.5`, Mycel deprecates its legacy `mycel0` IPv6 ULA (`fd00::/8`) tunnel in favor of a pure IP-abstracted mesh architecture (`v0.6`–`v0.8`):
+
+* **Standardized Underlay Schemes & Interface Binding (`v0.5`):** Exposes canonical `eth://`, `ip://` (`ip4://`, `ip6://`), `udp://` (`udp4://`, `udp6://`), and `tcp://` (`tcp4://`, `tcp6://`) underlay endpoints in `myceld` (where un-suffixed schemes attempt dual-stack IPv4+IPv6 and `4`/`6` suffixes enforce strict family selection), alongside `SO_BINDTODEVICE` interface-bound listeners (e.g., `udp4://@wlp2s0:7777`), runtime `connect`/`disconnect`/`listen-add` control, and CLI startup config mutation.
 
 * **Full 256-bit `PeerId` Addressing (`v0.6`):** Application traffic binds directly to cryptographic 256-bit `PeerId`s and 32-bit service ports rather than 120-bit truncated IPv6 ULA addresses, preserving full collision resistance and allowing unprivileged execution (containers, mobile, non-root daemons without `CAP_NET_ADMIN`).
 
@@ -62,60 +64,67 @@ Targeting **Debian 13 (Trixie)** or newer Linux distributions with `epoll` suppo
 
 * `libcmocka-dev` (optional, for running the unit test suite)
 
-```bash
+```
 sudo apt install build-essential cmake pkg-config libssl-dev libcap-ng-dev libcmocka-dev
+
 ```
 
 ## Building, Testing & Packaging
 
-```bash
+```
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
+
 ```
 
 Build, test, and generate a Debian `.deb` package under `build/`:
 
-```bash
+```
 ./scripts/build-deb.sh                # Build, test, and package
 ./scripts/build-deb.sh --clean        # Clean rebuild + package
 ./scripts/build-deb.sh --install      # Build, package, reinstall .deb, and restart myceld
+
 ```
 
 Install the `.deb`, enable the `systemd` service, and grant local IPC access to your user:
 
-```bash
+```
 sudo apt install ./build/mycel-*.deb
 sudo usermod -aG mycel "$USER"
 newgrp mycel
 sudo systemctl enable --now myceld
+
 ```
 
 ## Quickstart (Local 2-Node Mesh)
 
 1. **Start Node A:**
 
-   ```bash
+   ```
    /usr/sbin/myceld -s /tmp/mycel-a.sock -k /tmp/node-a.key -l udp://127.0.0.1:7777
+   
    ```
 
    *(Use `./build/myceld` when running from source. Pass `-N` to disable `mycel0` if `CAP_NET_ADMIN` is not set.)*
 
 2. **Start Node B (bootstrapping to Node A):**
 
-   ```bash
+   ```
    /usr/sbin/myceld -s /tmp/mycel-b.sock -k /tmp/node-b.key -l udp://127.0.0.1:7778 -p udp://127.0.0.1:7777
+   
    ```
 
 3. **Inspect & exchange E2E-encrypted messages on application port `4200`:**
 
-   ```bash
+   ```
    mycel-ctl instances
    mycel-ctl -s /tmp/mycel-a.sock status
    mycel-ctl -s /tmp/mycel-a.sock peers
    mycel-ctl -s /tmp/mycel-b.sock listen 4200
    # In another terminal (using Node B's 64-char hex Peer ID):
    mycel-ctl -s /tmp/mycel-a.sock send <NODE_B_PEER_ID> 4200 "hello post-quantum mesh"
+   
    ```
 
 For 3-node heterogeneous multi-hop labs (`UDP <-> TCP`), `mycel0` IPv6 tunneling, Wireshark setup, and `mycel-ctl speedtest`, see the [**Wiki**](https://github.com/Jordi-R66/Mycel/wiki/).

@@ -4,7 +4,7 @@
 
 > **Status:** **v0.4.1** - Post-quantum hop-by-hop and end-to-end (E2E) encryption, decoupled identity key rotation with anti-rollback delegations, virtual group nodes (`GroupId`) with configurable architectures and sender masking, multi-interface L2/L3/L4 transports (**UDP**, **TCP**, plus **Raw Ethernet `AF_PACKET`** and **Raw IP `SOCK_RAW`** in `libmycel`) with automatic MTU fragmentation/reassembly, S/Kademlia-hardened DHT with passive telemetry, NAT hole punching, on-demand diagnostic speedtest (`MYCEL_CAP_DIAG`), multi-hop relaying, 32-bit application port multiplexing, virtual Linux TAP interface (`mycel0`, IPv6 ULA + Wireshark Lua dissector `0x88B5`), configuration file + `SIGHUP` hot reload, `systemd` service with `CAP_NET_ADMIN`, Debian `.deb` packaging, and automated GitHub Releases (14/14 CMocka test suites passing).
 
-> **Documentation:** Full architecture guides, multi-hop lab walkthroughs, CLI/SDK reference, and protocol glossary are available in the **[Mycel GitHub Wiki](../../wiki)**.
+> **Documentation:** Full architecture guides, multi-hop lab walkthroughs, CLI/SDK reference, and protocol glossary are available in the **[Mycel GitHub Wiki](https://github.com/Jordi-R66/Mycel/wiki/)**.
 
 ---
 
@@ -90,7 +90,7 @@ sudo systemctl enable --now myceld
    mycel-ctl -s /tmp/mycel-a.sock send <NODE_B_PEER_ID> 4200 "hello post-quantum mesh"
    ```
 
-For 3-node heterogeneous multi-hop labs (`UDP <-> TCP`), `mycel0` IPv6 tunneling, Wireshark setup, and `mycel-ctl speedtest`, see the **[Wiki](../../wiki)**.
+For 3-node heterogeneous multi-hop labs (`UDP <-> TCP`), `mycel0` IPv6 tunneling, Wireshark setup, and `mycel-ctl speedtest`, see the **[Wiki](https://github.com/Jordi-R66/Mycel/wiki/)**.
 
 ---
 

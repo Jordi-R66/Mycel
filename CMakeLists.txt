@@ -58,6 +58,7 @@ add_library(mycel SHARED
 	src/transport/transport.c
 	src/transport/tcp.c
 	src/transport/udp.c
+	src/transport/fragment.c
 )
 set_target_properties(mycel PROPERTIES
 	VERSION ${PROJECT_VERSION}
@@ -345,4 +346,12 @@ if(BUILD_TESTING)
 	target_include_directories(test_diag PRIVATE src include)
 	target_link_libraries(test_diag PRIVATE mycel_common cmocka)
 	add_test(NAME diagnostic_speedtest COMMAND test_diag)
+
+	add_executable(test_fragment
+		src/transport/fragment.c
+		tests/test_fragment.c
+	)
+	target_include_directories(test_fragment PRIVATE src include)
+	target_link_libraries(test_fragment PRIVATE mycel_common cmocka)
+	add_test(NAME transport_fragmentation COMMAND test_fragment)
 endif()

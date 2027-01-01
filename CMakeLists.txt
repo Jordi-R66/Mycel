@@ -55,6 +55,7 @@ add_library(mycel SHARED
 	src/core/session.c
 	src/core/crypto.c
 	src/core/diag.c
+	src/core/nat.c
 	src/transport/transport.c
 	src/transport/tcp.c
 	src/transport/udp.c
@@ -287,6 +288,7 @@ if(BUILD_TESTING)
 
 	add_executable(test_dht
 		$<TARGET_OBJECTS:mycel_common>
+		src/core/crypto.c
 		src/core/dht.c
 		tests/test_dht.c
 	)
@@ -297,6 +299,7 @@ if(BUILD_TESTING)
 	)
 	target_link_libraries(test_dht
 		PRIVATE
+			OpenSSL::Crypto
 			PkgConfig::CMOCKA
 	)
 	add_test(NAME dht_routing COMMAND test_dht)
@@ -362,4 +365,12 @@ if(BUILD_TESTING)
 	target_include_directories(test_fragment PRIVATE src include)
 	target_link_libraries(test_fragment PRIVATE mycel_common cmocka)
 	add_test(NAME transport_fragmentation COMMAND test_fragment)
+
+	add_executable(test_nat
+		src/core/nat.c
+		tests/test_nat.c
+	)
+	target_include_directories(test_nat PRIVATE src include)
+	target_link_libraries(test_nat PRIVATE mycel_common cmocka)
+	add_test(NAME nat_hole_punching COMMAND test_nat)
 endif()

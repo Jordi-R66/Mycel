@@ -122,6 +122,45 @@ static bool mycelDhtContactIsValid(const MycelDhtContact* contact) {
 	return valid;
 }
 
+static uint32_t mycelDhtCountLeadingZeroBits(const uint8_t hash[MYCEL_CRYPTO_HASH_SIZE]) {
+	uint32_t count = 0U;
+
+	if (hash != nullptr) {
+		bool stop = false;
+		for (size_t i = 0U; (i < (size_t)MYCEL_CRYPTO_HASH_SIZE) && (!stop); i++) {
+			if (hash[i] == 0U) {
+				count += 8U;
+			} else {
+				for (int bit = 7; (bit >= 0) && (!stop); bit--) {
+					if (((hash[i] >> (unsigned)bit) & 1U) == 0U) {
+						count++;
+					} else {
+						stop = true;
+					}
+				}
+			}
+		}
+	}
+
+	return count;
+}
+
+static bool mycelDhtDisjointContainsPeer(const MycelDhtDisjointLookup* lookup, const MycelPeerId* peer_id) {
+	bool found = false;
+
+	if ((lookup != nullptr) && (peer_id != nullptr)) {
+		for (size_t p = 0U; (p < lookup->path_count) && (!found); p++) {
+			for (size_t i = 0U; (i < lookup->path_lens[p]) && (!found); i++) {
+				if (mycelPeerIdEquals(&lookup->paths[p][i].peer_id, peer_id)) {
+					found = true;
+				}
+			}
+		}
+	}
+
+	return found;
+}
+
 #pragma endregion
 
 #pragma region Distance helpers
@@ -603,6 +642,201 @@ size_t mycelDhtEvictStale(MycelDhtTablePtr table, uint64_t now_ms) {
 	}
 
 	return evicted;
+}
+
+#pragma endregion
+
+#pragma region S/Kademlia hardening API
+
+bool mycelDhtVerifyIdentityPow(const MycelPeerId* peer_id, uint64_t pow_nonce, uint8_t min_zero_bits) {
+	bool valid = false;
+
+	if ((peer_id != nullptr) && (!mycelPeerIdIsZero(peer_id)) &&
+		(min_zero_bits <= (uint8_t)MYCEL_DHT_POW_MAX_DIFFICULTY)) {
+		if (min_zero_bits == 0U) {
+			valid = true;
+		} else {
+			uint8_t input[(size_t)MYCEL_PEER_ID_SIZE + sizeof(uint64_t)] = {};
+			uint8_t digest[MYCEL_CRYPTO_HASH_SIZE] = {};
+			MycelWireWriter w = {};
+
+			const bool encoded = (mycelWireWriterInit(&w, input, sizeof(input)) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteBytes(&w, peer_id->bytes, (size_t)MYCEL_PEER_ID_SIZE) == MYCEL_WIRE_OK) &&
+				(mycelWireWriteU64(&w, pow_nonce) == MYCEL_WIRE_OK);
+
+			if (encoded && (mycelCryptoHash(input, sizeof(input), digest) == MYCEL_CRYPTO_OK)) {
+				valid = (mycelDhtCountLeadingZeroBits(digest) >= (uint32_t)min_zero_bits);
+			}
+		}
+	}
+
+	return valid;
+}
+
+MycelDhtErr mycelDhtSolveIdentityPow(
+	const MycelPeerId* peer_id,
+	uint8_t min_zero_bits,
+	uint64_t max_attempts,
+	uint64_t* out_nonce
+) {
+	MycelDhtErr output = MYCEL_DHT_ERR_NULL;
+
+	if (out_nonce != nullptr) {
+		*out_nonce = 0ULL;
+	}
+
+	if ((peer_id != nullptr) && (out_nonce != nullptr)) {
+		const bool valid_args = (!mycelPeerIdIsZero(peer_id)) &&
+			(min_zero_bits <= (uint8_t)MYCEL_DHT_POW_MAX_DIFFICULTY) &&
+			(max_attempts > 0ULL);
+		output = valid_args ? MYCEL_DHT_ERR_POW : MYCEL_DHT_ERR_INVALID_ARG;
+
+		if (valid_args) {
+			bool solved = false;
+			for (uint64_t nonce = 0ULL; (nonce < max_attempts) && (!solved); nonce++) {
+				if (mycelDhtVerifyIdentityPow(peer_id, nonce, min_zero_bits)) {
+					*out_nonce = nonce;
+					output = MYCEL_DHT_OK;
+					solved = true;
+				}
+			}
+		}
+	}
+
+	return output;
+}
+
+MycelDhtErr mycelDhtDisjointLookupInit(
+	const MycelDhtTable* table,
+	const MycelPeerId* target_id,
+	size_t path_count,
+	MycelDhtDisjointLookupPtr out_lookup
+) {
+	MycelDhtErr output = MYCEL_DHT_ERR_NULL;
+
+	if (out_lookup != nullptr) {
+		memset(out_lookup, 0, sizeof(*out_lookup));
+	}
+
+	if ((table != nullptr) && (table->buckets != nullptr) && (target_id != nullptr) && (out_lookup != nullptr)) {
+		const bool valid_args = (!mycelPeerIdIsZero(target_id)) &&
+			(path_count >= 1U) &&
+			(path_count <= (size_t)MYCEL_DHT_MAX_DISJOINT_PATHS);
+		output = valid_args ? MYCEL_DHT_OK : MYCEL_DHT_ERR_INVALID_ARG;
+
+		if (output == MYCEL_DHT_OK) {
+			const size_t max_pool = path_count * (size_t)MYCEL_DHT_DISJOINT_PATH_WIDTH;
+			MycelDhtEntry pool[(size_t)MYCEL_DHT_MAX_DISJOINT_PATHS * (size_t)MYCEL_DHT_DISJOINT_PATH_WIDTH] = {};
+			size_t pool_count = 0U;
+
+			output = mycelDhtFindClosest(table, target_id, nullptr, pool, max_pool, &pool_count);
+
+			if (output == MYCEL_DHT_OK) {
+				out_lookup->target_id = *target_id;
+				out_lookup->path_count = path_count;
+
+				for (size_t i = 0U; i < pool_count; i++) {
+					const size_t p = i % path_count;
+					const size_t idx = out_lookup->path_lens[p];
+					if (idx < (size_t)MYCEL_DHT_DISJOINT_PATH_WIDTH) {
+						out_lookup->paths[p][idx] = pool[i];
+						out_lookup->queried[p][idx] = false;
+						out_lookup->path_lens[p]++;
+					}
+				}
+			}
+		}
+	}
+
+	return output;
+}
+
+MycelDhtErr mycelDhtDisjointLookupNext(
+	MycelDhtDisjointLookupPtr lookup,
+	size_t path_idx,
+	MycelDhtEntryPtr out_next
+) {
+	MycelDhtErr output = MYCEL_DHT_ERR_NULL;
+
+	if (out_next != nullptr) {
+		memset(out_next, 0, sizeof(*out_next));
+	}
+
+	if ((lookup != nullptr) && (out_next != nullptr)) {
+		output = (path_idx < lookup->path_count) ? MYCEL_DHT_ERR_NOT_FOUND : MYCEL_DHT_ERR_INVALID_ARG;
+
+		if (path_idx < lookup->path_count) {
+			bool found = false;
+			for (size_t i = 0U; (i < lookup->path_lens[path_idx]) && (!found); i++) {
+				if (!lookup->queried[path_idx][i]) {
+					lookup->queried[path_idx][i] = true;
+					*out_next = lookup->paths[path_idx][i];
+					output = MYCEL_DHT_OK;
+					found = true;
+				}
+			}
+		}
+	}
+
+	return output;
+}
+
+MycelDhtErr mycelDhtDisjointLookupAddContact(
+	MycelDhtDisjointLookupPtr lookup,
+	size_t path_idx,
+	const MycelDhtContact* contact,
+	uint16_t local_iface_id,
+	uint64_t now_ms
+) {
+	MycelDhtErr output = MYCEL_DHT_ERR_NULL;
+
+	if ((lookup != nullptr) && (contact != nullptr)) {
+		const bool valid_args = (path_idx < lookup->path_count) && mycelDhtContactIsValid(contact);
+		output = valid_args ? MYCEL_DHT_OK : MYCEL_DHT_ERR_INVALID_ARG;
+
+		if ((output == MYCEL_DHT_OK) && (!mycelDhtDisjointContainsPeer(lookup, &contact->peer_id))) {
+			MycelDhtEntry fresh = {};
+			fresh.peer_id = contact->peer_id;
+			fresh.endpoint.iface_id = local_iface_id;
+			fresh.endpoint.transport = contact->transport;
+			fresh.endpoint.addr_len = contact->addr_len;
+			memcpy(fresh.endpoint.addr, contact->addr, (size_t)contact->addr_len);
+			fresh.last_seen_ms = now_ms;
+			fresh.active = true;
+
+			MycelPeerId cand_dist = {};
+			(void)mycelDhtXorDistance(&fresh.peer_id, &lookup->target_id, &cand_dist);
+
+			const size_t cur_len = lookup->path_lens[path_idx];
+			size_t insert_pos = cur_len;
+			bool pos_found = false;
+
+			while ((insert_pos > 0U) && (!pos_found)) {
+				MycelPeerId prev_dist = {};
+				(void)mycelDhtXorDistance(&lookup->paths[path_idx][insert_pos - 1U].peer_id, &lookup->target_id, &prev_dist);
+				if (mycelDhtCompareDistance(&cand_dist, &prev_dist) < 0) {
+					insert_pos--;
+				} else {
+					pos_found = true;
+				}
+			}
+
+			if (insert_pos < (size_t)MYCEL_DHT_DISJOINT_PATH_WIDTH) {
+				const size_t new_len = (cur_len < (size_t)MYCEL_DHT_DISJOINT_PATH_WIDTH)
+					? (cur_len + 1U)
+					: (size_t)MYCEL_DHT_DISJOINT_PATH_WIDTH;
+				for (size_t shift = new_len - 1U; shift > insert_pos; shift--) {
+					lookup->paths[path_idx][shift] = lookup->paths[path_idx][shift - 1U];
+					lookup->queried[path_idx][shift] = lookup->queried[path_idx][shift - 1U];
+				}
+				lookup->paths[path_idx][insert_pos] = fresh;
+				lookup->queried[path_idx][insert_pos] = false;
+				lookup->path_lens[path_idx] = new_len;
+			}
+		}
+	}
+
+	return output;
 }
 
 #pragma endregion

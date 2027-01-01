@@ -12,7 +12,7 @@
 
 #pragma region DHT constants and errors
 
-/// Kademlia table sizing, passive link telemetry defaults, and wire payload bounds.
+/// Kademlia table sizing, passive link telemetry defaults, S/Kademlia hardening, and wire payload bounds.
 typedef enum mycel_dht_const : uint32_t {
 	MYCEL_DHT_BUCKET_COUNT = MYCEL_PEER_ID_SIZE * 8U,				///< Number of k-buckets covering 256-bit XOR distances
 	MYCEL_DHT_K = 8U,												///< Maximum number of peer entries per k-bucket
@@ -22,6 +22,10 @@ typedef enum mycel_dht_const : uint32_t {
 	MYCEL_DHT_LOSS_SCALE = 1000U,									///< Fixed-point scale for loss rate (parts per thousand)
 	MYCEL_DHT_PEAK_DECAY_INTERVAL_MS = 60000U,						///< Halving interval for passive burst peak throughput
 	MYCEL_DHT_COST_UNREACHABLE = UINT32_MAX,						///< Fail-safe sentinel cost for unusable or null entries
+	MYCEL_DHT_POW_DEFAULT_DIFFICULTY = 16U,							///< Default S/Kademlia identity PoW leading zero bits
+	MYCEL_DHT_POW_MAX_DIFFICULTY = 32U,								///< Maximum supported S/Kademlia identity PoW leading zero bits
+	MYCEL_DHT_MAX_DISJOINT_PATHS = 4U,								///< Maximum parallel disjoint lookup paths (S/Kademlia d)
+	MYCEL_DHT_DISJOINT_PATH_WIDTH = 8U,								///< Maximum candidate peers tracked per disjoint lookup path
 	MYCEL_DHT_FIND_NODE_PAYLOAD_SIZE = MYCEL_PEER_ID_SIZE,			///< Serialized FIND_NODE request payload length (32 bytes)
 	MYCEL_DHT_MAX_CONTACT_WIRE_SIZE =
 		MYCEL_PEER_ID_SIZE + 2U + MYCEL_SESSION_MAX_ADDR_LEN,		///< Worst-case serialized contact size (66 bytes)
@@ -30,7 +34,7 @@ typedef enum mycel_dht_const : uint32_t {
 		(MYCEL_DHT_K * MYCEL_DHT_MAX_CONTACT_WIRE_SIZE)				///< Worst-case FIND_NODE_RESP payload size (561 bytes)
 } MycelDhtConst;
 
-/// Error codes returned by DHT routing table and codec operations.
+/// Error codes returned by DHT routing table, S/Kademlia, and codec operations.
 typedef enum mycel_dht_err : int8_t {
 	MYCEL_DHT_OK = 0,					///< Operation succeeded
 	MYCEL_DHT_ERR_NULL = -1,			///< Null pointer passed as argument
@@ -38,9 +42,10 @@ typedef enum mycel_dht_err : int8_t {
 	MYCEL_DHT_ERR_NOMEM = -3,			///< Bucket table heap allocation failed
 	MYCEL_DHT_ERR_SELF_PEER = -4,		///< Attempted to insert the local node's own PeerID
 	MYCEL_DHT_ERR_BUCKET_FULL = -5,		///< Target k-bucket is full of healthy peers; probe candidate returned
-	MYCEL_DHT_ERR_NOT_FOUND = -6,		///< Requested PeerID not present in the routing table
+	MYCEL_DHT_ERR_NOT_FOUND = -6,		///< Requested PeerID not present or no unqueried peer left
 	MYCEL_DHT_ERR_WIRE = -7,			///< Wire reader/writer encoding or decoding failure
-	MYCEL_DHT_ERR_BUFFER = -8			///< Output array or wire buffer too small
+	MYCEL_DHT_ERR_BUFFER = -8,			///< Output array or wire buffer too small
+	MYCEL_DHT_ERR_POW = -9				///< S/Kademlia PoW search exhausted max_attempts or crypto failed
 } MycelDhtErr;
 
 #pragma endregion
@@ -55,7 +60,7 @@ typedef struct mycel_link_metrics {
 	uint64_t peak_observed_ms;		///< Monotonic timestamp (ms) when peak_bps was last updated
 	uint16_t congestion_events;		///< Decaying counter of local TX backpressure / RTT spike events
 	uint32_t sample_count;			///< Total number of telemetry samples recorded for this peer
-} MycelLinkMetrics, *MycelLinkMetricsPtr;
+} MycelLinkMetrics, * MycelLinkMetricsPtr;
 
 /// Transport-independent peer contact exchanged in FIND_NODE_RESP wire payloads.
 typedef struct mycel_dht_contact {
@@ -63,7 +68,7 @@ typedef struct mycel_dht_contact {
 	uint8_t transport;							///< Underlying protocol (value of MycelTransportKind)
 	uint8_t addr_len;							///< Active byte length in addr (<= MYCEL_SESSION_MAX_ADDR_LEN)
 	uint8_t addr[MYCEL_SESSION_MAX_ADDR_LEN];	///< Canonical raw transport address
-} MycelDhtContact, *MycelDhtContactPtr;
+} MycelDhtContact, * MycelDhtContactPtr;
 
 /// Routing table slot tracking a known peer, its endpoint, liveness, and link telemetry.
 typedef struct mycel_dht_entry {
@@ -73,13 +78,13 @@ typedef struct mycel_dht_entry {
 	uint64_t last_seen_ms;		///< Monotonic timestamp (ms) of the last valid activity
 	uint8_t failed_probes;		///< Consecutive unanswered probes since last valid response
 	bool active;				///< True when this slot holds a live routing entry
-} MycelDhtEntry, *MycelDhtEntryPtr;
+} MycelDhtEntry, * MycelDhtEntryPtr;
 
 /// Fixed-capacity Kademlia k-bucket ordered from least-recently seen to most-recently seen.
 typedef struct mycel_dht_bucket {
 	MycelDhtEntry entries[MYCEL_DHT_K];	///< Peer entries belonging to this XOR distance prefix
 	size_t count;						///< Current number of active entries (<= MYCEL_DHT_K)
-} MycelDhtBucket, *MycelDhtBucketPtr;
+} MycelDhtBucket, * MycelDhtBucketPtr;
 
 /// Full 256-bucket Kademlia routing table rooted at local_id.
 typedef struct mycel_dht_table {
@@ -87,13 +92,23 @@ typedef struct mycel_dht_table {
 	uint64_t stale_timeout_ms;	///< Inactivity threshold used by stale eviction and replacement
 	MycelDhtBucketPtr buckets;	///< Heap-allocated array of MYCEL_DHT_BUCKET_COUNT k-buckets
 	size_t total_entries;		///< Total active peers currently stored across all buckets
-} MycelDhtTable, *MycelDhtTablePtr;
+} MycelDhtTable, * MycelDhtTablePtr;
+
+/// S/Kademlia disjoint lookup state maintaining up to MYCEL_DHT_MAX_DISJOINT_PATHS non-overlapping peer sets.
+typedef struct mycel_dht_disjoint_lookup {
+	MycelPeerId target_id;														///< Target PeerID being resolved
+	size_t path_count;															///< Number of active disjoint paths (1..MYCEL_DHT_MAX_DISJOINT_PATHS)
+	MycelDhtEntry paths[MYCEL_DHT_MAX_DISJOINT_PATHS][MYCEL_DHT_DISJOINT_PATH_WIDTH];	///< Sorted candidate entries per disjoint path
+	size_t path_lens[MYCEL_DHT_MAX_DISJOINT_PATHS];								///< Active candidate count per path
+	bool queried[MYCEL_DHT_MAX_DISJOINT_PATHS][MYCEL_DHT_DISJOINT_PATH_WIDTH];	///< Query status flag per candidate
+} MycelDhtDisjointLookup, * MycelDhtDisjointLookupPtr;
 
 #define MYCEL_LINK_METRICS_STRUCT_SIZE sizeof(MycelLinkMetrics)
 #define MYCEL_DHT_CONTACT_STRUCT_SIZE sizeof(MycelDhtContact)
 #define MYCEL_DHT_ENTRY_STRUCT_SIZE sizeof(MycelDhtEntry)
 #define MYCEL_DHT_BUCKET_STRUCT_SIZE sizeof(MycelDhtBucket)
 #define MYCEL_DHT_TABLE_STRUCT_SIZE sizeof(MycelDhtTable)
+#define MYCEL_DHT_DISJOINT_LOOKUP_STRUCT_SIZE sizeof(MycelDhtDisjointLookup)
 
 #pragma endregion
 
@@ -166,6 +181,45 @@ MycelDhtErr mycelDhtFindClosest(
 
 /// Evicts all entries whose inactivity exceeds stale_timeout_ms and returns the number of removed peers.
 size_t mycelDhtEvictStale(MycelDhtTablePtr table, uint64_t now_ms);
+
+#pragma endregion
+
+#pragma region S/Kademlia hardening API
+
+/// Verifies that SHA3-256(peer_id || pow_nonce_be64) has at least min_zero_bits leading zero bits.
+bool mycelDhtVerifyIdentityPow(const MycelPeerId* peer_id, uint64_t pow_nonce, uint8_t min_zero_bits);
+
+/// Searches for a 64-bit pow_nonce satisfying min_zero_bits leading zero bits within max_attempts.
+MycelDhtErr mycelDhtSolveIdentityPow(
+	const MycelPeerId* peer_id,
+	uint8_t min_zero_bits,
+	uint64_t max_attempts,
+	uint64_t* out_nonce
+);
+
+/// Initializes a disjoint lookup for target_id by partitioning the closest known peers across path_count non-overlapping paths.
+MycelDhtErr mycelDhtDisjointLookupInit(
+	const MycelDhtTable* table,
+	const MycelPeerId* target_id,
+	size_t path_count,
+	MycelDhtDisjointLookupPtr out_lookup
+);
+
+/// Marks and returns the closest unqueried peer on path_idx, or MYCEL_DHT_ERR_NOT_FOUND when the path is exhausted.
+MycelDhtErr mycelDhtDisjointLookupNext(
+	MycelDhtDisjointLookupPtr lookup,
+	size_t path_idx,
+	MycelDhtEntryPtr out_next
+);
+
+/// Inserts a discovered contact into path_idx if it does not already appear in any path, preserving XOR distance order.
+MycelDhtErr mycelDhtDisjointLookupAddContact(
+	MycelDhtDisjointLookupPtr lookup,
+	size_t path_idx,
+	const MycelDhtContact* contact,
+	uint16_t local_iface_id,
+	uint64_t now_ms
+);
 
 #pragma endregion
 
